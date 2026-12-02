@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Two-stage suspend/resume RGB recovery (+1.0s and +3.0s) so late `asus_rog_ally` / `InputPlumber` / `sysfs` resume resets do not leave rings stuck in static blue when `sleep_animation` or animated modes are enabled.
+- Deduplicated D-Bus `PrepareForSleep` and clock-jump resume triggers.
+
 ## 0.1.0
 
 - Initial release for ASUS ROG Xbox Ally X (`0B05:1B4C`, RC73XA) and ROG Ally family (`0B05:1ABE`, `0B05:1B4C`).

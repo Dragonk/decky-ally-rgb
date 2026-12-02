@@ -36,6 +36,7 @@ class AllyRgbService:
         self._tasks: list[asyncio.Task[Any]] = []
         self._dbus_proc: asyncio.subprocess.Process | None = None
         self._last_battery_signature: tuple[str, tuple[int, int, int], tuple[int, int, int]] | None = None
+        self._last_resume_mono: float = 0.0
 
     async def start(self) -> None:
         """Apply initial settings and start background monitors."""
@@ -108,20 +109,30 @@ class AllyRgbService:
         return {"language": get_steam_language(self.home)}
 
     async def _handle_resume(self, source: str) -> None:
+        now = time.monotonic()
+        if (now - self._last_resume_mono) < 3.0:
+            return
+        self._last_resume_mono = now
+
         self.logger.info("System resume detected (%s); re-initializing RGB hardware", source)
-        # Allow USB HID / InputPlumber a brief moment to settle after wakeup
-        await asyncio.sleep(0.8)
+        # Stage 1: wait briefly for USB HID / InputPlumber to settle after wakeup
+        await asyncio.sleep(1.0)
         if not self._running:
             return
         async with self._lock:
             self.controller.reset_connection()
             self.controller.discover(force=True)
-            ok = self.controller.apply(self.settings, force_reinit=True)
-            if not ok:
-                # One retry after another 1.0s in case USB re-enumeration is slow
-                await asyncio.sleep(1.0)
-                self.controller.discover(force=True)
-                self.controller.apply(self.settings, force_reinit=True)
+            self.controller.apply(self.settings, force_reinit=True)
+
+        # Stage 2: re-apply after 2.0s in case asus_rog_ally / sysfs / InputPlumber
+        # resets LEDs to static default during late resume.
+        await asyncio.sleep(2.0)
+        if not self._running:
+            return
+        async with self._lock:
+            self.controller.reset_connection()
+            self.controller.discover(force=True)
+            self.controller.apply(self.settings, force_reinit=True)
 
     async def _suspend_watch_loop(self) -> None:
         """Detect system suspend/resume via wall-clock vs monotonic drift."""
