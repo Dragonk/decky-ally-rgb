@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Multi-stage suspend/resume recovery (`+0.5s`, `+2.0s`, `+5.0s`) via non-blocking async task triggered by D-Bus `PrepareForSleep(false)` and clock-jump detection (`wall_delta - mono_delta > 2.5s`).
+- Periodic 10s hardware drift verification (`needs_reinit`) detecting USB `/dev/hidraw*` re-enumeration and `sysfs` `brightness` / `sleep_animation` resets.
+- Unit tests for drift detection and 3-stage resume recovery.
+
 ## 0.1.1
 
 - Two-stage suspend/resume RGB recovery (+1.0s and +3.0s) so late `asus_rog_ally` / `InputPlumber` / `sysfs` resume resets do not leave rings stuck in static blue when `sleep_animation` or animated modes are enabled.

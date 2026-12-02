@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "py_modules"))
@@ -27,6 +29,7 @@ from ally_rgb.protocol import (
     percent_to_hid_level,
     scale_rgb,
 )
+from ally_rgb.service import AllyRgbService
 from ally_rgb.settings import DEFAULT_SETTINGS, SettingsStore, normalize_settings
 
 
@@ -286,6 +289,97 @@ class TestControllerIntegration(unittest.TestCase):
             self.assertEqual(transport.writes[0], (str(dev_dir / "hidraw5"), DYNAMIC_LIGHTING_DISABLE))
             self.assertEqual(transport.writes[1], (str(dev_dir / "hidraw3"), build_config_rgb(True, False)))
             self.assertEqual(transport.writes[2], (str(dev_dir / "hidraw3"), RGB_INIT))
+
+    def test_needs_reinit_detects_sysfs_and_hidraw_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sysfs_hidraw = root / "hidraw"
+            dev_dir = root / "dev"
+            leds_dir = root / "leds" / "ally:rgb:joystick_rings"
+            dev_dir.mkdir(parents=True)
+            leds_dir.mkdir(parents=True)
+
+            (leds_dir / "sleep_animation").write_text("0\n")
+            (leds_dir / "brightness").write_text("200\n")
+
+            h3 = sysfs_hidraw / "hidraw3" / "device"
+            h3.mkdir(parents=True)
+            (h3 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h3 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
+
+            transport = MockTransport()
+            ctrl = AllyRgbController(
+                transport=transport,
+                sysfs_hidraw_dir=str(sysfs_hidraw),
+                dev_dir=str(dev_dir),
+                sysfs_leds_dir=str(root / "leds"),
+            )
+            settings = normalize_settings({"mode": "color_cycle", "brightness": 80, "sleep_animation": False})
+            self.assertTrue(ctrl.apply(settings, force_reinit=True))
+            self.assertIsNone(ctrl.needs_reinit(settings))
+
+            # Simulate kernel resetting brightness to 0 on resume
+            (leds_dir / "brightness").write_text("0\n")
+            self.assertEqual(ctrl.needs_reinit(settings), "sysfs-brightness-zero")
+            (leds_dir / "brightness").write_text("200\n")
+
+            # Simulate sleep_animation drift
+            (leds_dir / "sleep_animation").write_text("1\n")
+            self.assertEqual(ctrl.needs_reinit(settings), "sysfs-sleep-anim-drift")
+            (leds_dir / "sleep_animation").write_text("0\n")
+
+            # Simulate USB re-enumeration moving hidraw3 -> hidraw2
+            h2 = sysfs_hidraw / "hidraw2" / "device"
+            h2.mkdir(parents=True)
+            (h2 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h2 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
+            self.assertEqual(ctrl.needs_reinit(settings), "hidraw-changed")
+
+    def test_service_multistage_resume_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sysfs_hidraw = root / "hidraw"
+            dev_dir = root / "dev"
+            settings_dir = root / "settings"
+            dev_dir.mkdir(parents=True)
+
+            h3 = sysfs_hidraw / "hidraw3" / "device"
+            h3.mkdir(parents=True)
+            (h3 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h3 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
+
+            h5 = sysfs_hidraw / "hidraw5" / "device"
+            h5.mkdir(parents=True)
+            (h5 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h5 / "report_descriptor").write_bytes(_make_vendor_descriptor(0x0059, 0x0001))
+
+            transport = MockTransport()
+            ctrl = AllyRgbController(
+                transport=transport,
+                sysfs_hidraw_dir=str(sysfs_hidraw),
+                dev_dir=str(dev_dir),
+                sysfs_leds_dir=str(root / "leds"),
+            )
+            svc = AllyRgbService(settings_dir=str(settings_dir), home=tmp, controller=ctrl)
+            svc.settings = normalize_settings({"mode": "color_cycle", "brightness": 80})
+            svc._running = True
+
+            sleep_calls: list[float] = []
+
+            async def fake_sleep(delay: float) -> None:
+                sleep_calls.append(delay)
+
+            async def run_test() -> None:
+                with patch("ally_rgb.service.asyncio.sleep", side_effect=fake_sleep):
+                    await svc._handle_resume("test-resume")
+
+            asyncio.run(run_test())
+
+            self.assertEqual(sleep_calls, [0.5, 1.5, 3.0])
+            dyn_writes = [w for w in transport.writes if w[1] == DYNAMIC_LIGHTING_DISABLE]
+            self.assertEqual(len(dyn_writes), 3)
+            init_writes = [w for w in transport.writes if w[1] == RGB_INIT]
+            self.assertEqual(len(init_writes), 3)
 
 
 if __name__ == "__main__":

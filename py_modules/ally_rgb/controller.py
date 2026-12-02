@@ -18,6 +18,8 @@ from .protocol import (
 from .sysfs import (
     find_ally_led_sysfs_dir,
     read_battery_info,
+    read_sleep_animation,
+    read_sysfs_brightness,
     write_sleep_animation,
     write_sysfs_brightness,
     write_sysfs_zones,
@@ -129,6 +131,44 @@ class AllyRgbController:
             self._last_config_rgb = None
             self._last_mode = None
             self._last_sleep_anim = None
+
+    def needs_reinit(self, settings: dict[str, Any]) -> str | None:
+        """Check if USB hidraw nodes changed or sysfs state drifted from `settings`."""
+        with self._lock:
+            rgb_dev, _ = find_ally_hid_paths(
+                sysfs_hidraw_dir=self.sysfs_hidraw_dir,
+                dev_dir=self.dev_dir,
+            )
+            if self._rgb_dev is None and rgb_dev is not None:
+                return "hid-reappeared"
+            if (
+                self._rgb_dev is not None
+                and rgb_dev is not None
+                and (
+                    rgb_dev.path != self._rgb_dev.path
+                    or rgb_dev.sysfs_name != self._rgb_dev.sysfs_name
+                )
+            ):
+                return "hidraw-changed"
+
+            if self._sysfs_led_dir is None:
+                self._sysfs_led_dir = find_ally_led_sysfs_dir(self.sysfs_leds_dir)
+
+            if self._sysfs_led_dir:
+                expected_sleep = bool(settings.get("sleep_animation", False))
+                actual_sleep = read_sleep_animation(self._sysfs_led_dir)
+                if actual_sleep is not None and actual_sleep != expected_sleep:
+                    return "sysfs-sleep-anim-drift"
+
+                enabled = bool(settings.get("enabled", True))
+                mode = settings.get("mode", "solid")
+                brightness = int(settings.get("brightness", 80))
+                if enabled and mode != "disabled" and brightness > 0:
+                    actual_bright = read_sysfs_brightness(self._sysfs_led_dir)
+                    if actual_bright == 0:
+                        return "sysfs-brightness-zero"
+
+            return None
 
     def _disable_dynamic_lighting_locked(self) -> bool:
         if self._dynamic_lighting_disabled:

@@ -34,6 +34,7 @@ class AllyRgbService:
         self._lock = asyncio.Lock()
         self._running = False
         self._tasks: list[asyncio.Task[Any]] = []
+        self._resume_task: asyncio.Task[Any] | None = None
         self._dbus_proc: asyncio.subprocess.Process | None = None
         self._last_battery_signature: tuple[str, tuple[int, int, int], tuple[int, int, int]] | None = None
         self._last_resume_mono: float = 0.0
@@ -47,6 +48,7 @@ class AllyRgbService:
 
         self._tasks = [
             asyncio.create_task(self._suspend_watch_loop(), name="ally_rgb_suspend_watch"),
+            asyncio.create_task(self._verify_watch_loop(), name="ally_rgb_verify_watch"),
             asyncio.create_task(self._battery_watch_loop(), name="ally_rgb_battery_watch"),
             asyncio.create_task(self._dbus_sleep_listener(), name="ally_rgb_dbus_sleep"),
         ]
@@ -59,6 +61,10 @@ class AllyRgbService:
                 self._dbus_proc.terminate()
             except ProcessLookupError:
                 pass
+        if self._resume_task and not self._resume_task.done():
+            self._resume_task.cancel()
+            await asyncio.gather(self._resume_task, return_exceptions=True)
+        self._resume_task = None
         for task in self._tasks:
             task.cancel()
         if self._tasks:
@@ -108,31 +114,30 @@ class AllyRgbService:
     async def get_steam_language(self) -> dict[str, str]:
         return {"language": get_steam_language(self.home)}
 
-    async def _handle_resume(self, source: str) -> None:
+    async def _trigger_resume(self, source: str) -> None:
         now = time.monotonic()
         if (now - self._last_resume_mono) < 3.0:
             return
         self._last_resume_mono = now
 
-        self.logger.info("System resume detected (%s); re-initializing RGB hardware", source)
-        # Stage 1: wait briefly for USB HID / InputPlumber to settle after wakeup
-        await asyncio.sleep(1.0)
-        if not self._running:
-            return
-        async with self._lock:
-            self.controller.reset_connection()
-            self.controller.discover(force=True)
-            self.controller.apply(self.settings, force_reinit=True)
+        if self._resume_task and not self._resume_task.done():
+            self._resume_task.cancel()
+        self._resume_task = asyncio.create_task(
+            self._handle_resume(source), name="ally_rgb_resume_recovery"
+        )
 
-        # Stage 2: re-apply after 2.0s in case asus_rog_ally / sysfs / InputPlumber
-        # resets LEDs to static default during late resume.
-        await asyncio.sleep(2.0)
-        if not self._running:
-            return
-        async with self._lock:
-            self.controller.reset_connection()
-            self.controller.discover(force=True)
-            self.controller.apply(self.settings, force_reinit=True)
+    async def _handle_resume(self, source: str) -> None:
+        self.logger.info("System resume detected (%s); scheduling multi-stage RGB recovery", source)
+        # Re-apply at +0.5s, +2.0s, and +5.0s after wakeup because USB 0B05:1B4C,
+        # asus_rog_ally sysfs, and InputPlumber often re-initialize with a delay.
+        for delay in (0.5, 1.5, 3.0):
+            await asyncio.sleep(delay)
+            if not self._running:
+                return
+            async with self._lock:
+                self.controller.reset_connection()
+                self.controller.discover(force=True)
+                self.controller.apply(self.settings, force_reinit=True)
 
     async def _suspend_watch_loop(self) -> None:
         """Detect system suspend/resume via wall-clock vs monotonic drift."""
@@ -147,10 +152,27 @@ class AllyRgbService:
             last_wall = now_wall
             last_mono = now_mono
 
-            # If wall clock jumped > 4s ahead of monotonic (or monotonic itself jumped
+            # If wall clock jumped > 2.5s ahead of monotonic (or monotonic itself jumped
             # on kernels with CLOCK_BOOTTIME behavior), trigger resume recovery.
-            if (wall_delta - mono_delta) > 4.0 or mono_delta > 10.0:
-                await self._handle_resume("clock-jump")
+            if (wall_delta - mono_delta) > 2.5 or mono_delta > 8.0:
+                await self._trigger_resume("clock-jump")
+
+    async def _verify_watch_loop(self) -> None:
+        """Periodically verify USB hidraw nodes and sysfs state did not drift."""
+        while self._running:
+            await asyncio.sleep(10.0)
+            if not self._running:
+                break
+            async with self._lock:
+                reason = self.controller.needs_reinit(self.settings)
+                if reason:
+                    self.logger.info(
+                        "Hardware state drift detected (%s); re-applying active RGB profile",
+                        reason,
+                    )
+                    self.controller.reset_connection()
+                    self.controller.discover(force=True)
+                    self.controller.apply(self.settings, force_reinit=True)
 
     async def _dbus_sleep_listener(self) -> None:
         """Listen for logind `PrepareForSleep(false)` via `busctl` or `gdbus` if available."""
@@ -194,10 +216,10 @@ class AllyRgbService:
                     if "PrepareForSleep" in line:
                         saw_prepare = True
                         if "false" in line.lower():
-                            await self._handle_resume("dbus-PrepareForSleep")
+                            await self._trigger_resume("dbus-PrepareForSleep")
                             saw_prepare = False
                     elif saw_prepare and "boolean false" in line.lower():
-                        await self._handle_resume("dbus-PrepareForSleep")
+                        await self._trigger_resume("dbus-PrepareForSleep")
                         saw_prepare = False
             except asyncio.CancelledError:
                 raise

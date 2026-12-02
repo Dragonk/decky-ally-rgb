@@ -64,6 +64,20 @@ def write_sleep_animation(led_dir: str | None, enabled: bool) -> bool:
         return False
 
 
+def read_sysfs_brightness(led_dir: str | None) -> int | None:
+    """Read `brightness` (0..255) from sysfs if available."""
+    if not led_dir:
+        return None
+    path = os.path.join(led_dir, "brightness")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
 def write_sysfs_brightness(led_dir: str | None, brightness_pct: int) -> bool:
     """Write 0..255 brightness to sysfs `brightness`."""
     if not led_dir:
