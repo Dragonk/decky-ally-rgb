@@ -1,0 +1,219 @@
+"""Async Decky service: settings, battery loop, and suspend/resume recovery."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+import time
+from typing import Any
+
+from .battery import battery_effect_for_state
+from .controller import AllyRgbController
+from .settings import SettingsStore, normalize_settings
+from .steam import get_steam_language
+from .sysfs import read_battery_info
+
+
+class AllyRgbService:
+    """High-level async service coordinating hardware, battery mode, and sleep recovery."""
+
+    def __init__(
+        self,
+        settings_dir: str,
+        home: str,
+        logger: logging.Logger | None = None,
+        controller: AllyRgbController | None = None,
+    ) -> None:
+        self.logger = logger or logging.getLogger("ally_rgb")
+        self.home = home
+        self.store = SettingsStore(settings_dir)
+        self.controller = controller or AllyRgbController(logger=self.logger)
+        self.settings: dict[str, Any] = self.store.load()
+
+        self._lock = asyncio.Lock()
+        self._running = False
+        self._tasks: list[asyncio.Task[Any]] = []
+        self._dbus_proc: asyncio.subprocess.Process | None = None
+        self._last_battery_signature: tuple[str, tuple[int, int, int], tuple[int, int, int]] | None = None
+
+    async def start(self) -> None:
+        """Apply initial settings and start background monitors."""
+        self._running = True
+        async with self._lock:
+            self.controller.discover(force=True)
+            self.controller.apply(self.settings, force_reinit=True)
+
+        self._tasks = [
+            asyncio.create_task(self._suspend_watch_loop(), name="ally_rgb_suspend_watch"),
+            asyncio.create_task(self._battery_watch_loop(), name="ally_rgb_battery_watch"),
+            asyncio.create_task(self._dbus_sleep_listener(), name="ally_rgb_dbus_sleep"),
+        ]
+
+    async def stop(self) -> None:
+        """Stop background tasks and release HID file descriptors."""
+        self._running = False
+        if self._dbus_proc and self._dbus_proc.returncode is None:
+            try:
+                self._dbus_proc.terminate()
+            except ProcessLookupError:
+                pass
+        for task in self._tasks:
+            task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+        self.controller.reset_connection()
+
+    async def get_state(self) -> dict[str, Any]:
+        """Return full state snapshot for the frontend."""
+        async with self._lock:
+            hw = self.controller.discover(force=False)
+            bat = read_battery_info(self.controller.power_supply_dir)
+            return {
+                "settings": dict(self.settings),
+                "hardware": hw,
+                "battery": {
+                    "capacity": bat.capacity,
+                    "status": bat.status,
+                    "present": bat.present,
+                },
+            }
+
+    async def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """Merge `patch` into settings, persist, and apply to hardware."""
+        async with self._lock:
+            merged = dict(self.settings)
+            if isinstance(patch, dict):
+                merged.update(patch)
+            self.settings = self.store.save(normalize_settings(merged))
+            self._last_battery_signature = None
+            ok = self.controller.apply(self.settings, force_reinit=False)
+            hw = self.controller.discover(force=False)
+            return {
+                "ok": ok,
+                "settings": dict(self.settings),
+                "hardware": hw,
+            }
+
+    async def reinit_hardware(self) -> dict[str, Any]:
+        """Force full HID re-discovery, dynamic lighting disable, and re-apply."""
+        async with self._lock:
+            self.controller.reset_connection()
+            hw = self.controller.discover(force=True)
+            ok = self.controller.apply(self.settings, force_reinit=True)
+            return {"ok": ok, "hardware": hw}
+
+    async def get_steam_language(self) -> dict[str, str]:
+        return {"language": get_steam_language(self.home)}
+
+    async def _handle_resume(self, source: str) -> None:
+        self.logger.info("System resume detected (%s); re-initializing RGB hardware", source)
+        # Allow USB HID / InputPlumber a brief moment to settle after wakeup
+        await asyncio.sleep(0.8)
+        if not self._running:
+            return
+        async with self._lock:
+            self.controller.reset_connection()
+            self.controller.discover(force=True)
+            ok = self.controller.apply(self.settings, force_reinit=True)
+            if not ok:
+                # One retry after another 1.0s in case USB re-enumeration is slow
+                await asyncio.sleep(1.0)
+                self.controller.discover(force=True)
+                self.controller.apply(self.settings, force_reinit=True)
+
+    async def _suspend_watch_loop(self) -> None:
+        """Detect system suspend/resume via wall-clock vs monotonic drift."""
+        last_wall = time.time()
+        last_mono = time.monotonic()
+        while self._running:
+            await asyncio.sleep(2.0)
+            now_wall = time.time()
+            now_mono = time.monotonic()
+            wall_delta = now_wall - last_wall
+            mono_delta = now_mono - last_mono
+            last_wall = now_wall
+            last_mono = now_mono
+
+            # If wall clock jumped > 4s ahead of monotonic (or monotonic itself jumped
+            # on kernels with CLOCK_BOOTTIME behavior), trigger resume recovery.
+            if (wall_delta - mono_delta) > 4.0 or mono_delta > 10.0:
+                await self._handle_resume("clock-jump")
+
+    async def _dbus_sleep_listener(self) -> None:
+        """Listen for logind `PrepareForSleep(false)` via `busctl` or `gdbus` if available."""
+        cmd: list[str] | None = None
+        if shutil.which("busctl"):
+            cmd = [
+                "busctl",
+                "--system",
+                "monitor",
+                "--match",
+                "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'",
+            ]
+        elif shutil.which("gdbus"):
+            cmd = [
+                "gdbus",
+                "monitor",
+                "--system",
+                "--dest",
+                "org.freedesktop.login1",
+                "--object-path",
+                "/org/freedesktop/login1",
+            ]
+
+        if not cmd:
+            return
+
+        while self._running:
+            try:
+                self._dbus_proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                assert self._dbus_proc.stdout is not None
+                saw_prepare = False
+                while self._running:
+                    line_bytes = await self._dbus_proc.stdout.readline()
+                    if not line_bytes:
+                        break
+                    line = line_bytes.decode("utf-8", errors="replace").strip()
+                    if "PrepareForSleep" in line:
+                        saw_prepare = True
+                        if "false" in line.lower():
+                            await self._handle_resume("dbus-PrepareForSleep")
+                            saw_prepare = False
+                    elif saw_prepare and "boolean false" in line.lower():
+                        await self._handle_resume("dbus-PrepareForSleep")
+                        saw_prepare = False
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.logger.debug("D-Bus sleep monitor exited: %s", exc)
+            await asyncio.sleep(5.0)
+
+    async def _battery_watch_loop(self) -> None:
+        """Update LEDs periodically when `mode == 'battery'` is active."""
+        while self._running:
+            await asyncio.sleep(15.0)
+            if not self._running:
+                break
+            async with self._lock:
+                if (
+                    not self.settings.get("enabled", True)
+                    or self.settings.get("mode") != "battery"
+                ):
+                    self._last_battery_signature = None
+                    continue
+
+                bat = read_battery_info(self.controller.power_supply_dir)
+                sig = battery_effect_for_state(
+                    bat.capacity,
+                    bat.status,
+                    charging_pulse=bool(self.settings.get("battery_charging_pulse", True)),
+                )
+                if sig != self._last_battery_signature:
+                    self._last_battery_signature = sig
+                    self.controller.apply(self.settings, force_reinit=False)

@@ -1,0 +1,12 @@
+node_modules/
+.pnpm-store/
+dist/
+out/
+__pycache__/
+*.pyc
+*.pyo
+*.map
+*.log
+.DS_Store
+decky_plugin.py
+tmp/

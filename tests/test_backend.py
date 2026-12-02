@@ -1,0 +1,292 @@
+"""Unit tests for Decky Ally RGB Python backend (stdlib unittest)."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "py_modules"))
+
+from ally_rgb.battery import battery_effect_for_state, battery_gradient_color
+from ally_rgb.controller import AllyRgbController
+from ally_rgb.hid_descriptor import find_ally_hid_paths, parse_top_level_collections
+from ally_rgb.protocol import (
+    DYNAMIC_LIGHTING_DISABLE,
+    REPORT_SIZE,
+    RGB_APPLY,
+    RGB_INIT,
+    RGB_SET,
+    build_brightness,
+    build_config_rgb,
+    build_mode_command,
+    build_sequence_for_state,
+    percent_to_hid_level,
+    scale_rgb,
+)
+from ally_rgb.settings import DEFAULT_SETTINGS, SettingsStore, normalize_settings
+
+
+class MockTransport:
+    def __init__(self) -> None:
+        self.writes: list[tuple[str, bytes]] = []
+        self.closed = False
+
+    def write(self, path: str, data: bytes) -> None:
+        self.writes.append((path, data))
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _make_vendor_descriptor(usage_page: int, usage: int) -> bytes:
+    """Build a minimal valid USB HID Report Descriptor for a vendor collection."""
+    # Global Usage Page (2 bytes): 0x06, lo, hi
+    # Local Usage (2 bytes): 0x0A, lo, hi
+    # Main Collection (Application): 0xA1, 0x01
+    # Main End Collection: 0xC0
+    return bytes(
+        [
+            0x06,
+            usage_page & 0xFF,
+            (usage_page >> 8) & 0xFF,
+            0x0A,
+            usage & 0xFF,
+            (usage >> 8) & 0xFF,
+            0xA1,
+            0x01,
+            0xC0,
+        ]
+    )
+
+
+class TestHidDescriptor(unittest.TestCase):
+    def test_parse_vendor_collections(self) -> None:
+        desc = _make_vendor_descriptor(0xFF31, 0x0080)
+        self.assertEqual(parse_top_level_collections(desc), [(0xFF31, 0x0080)])
+
+    def test_parse_extended_32bit_usage_and_nested_collection(self) -> None:
+        # 4-byte Usage (0x0B): (0x0059 << 16) | 0x0001
+        ext = (0x0059 << 16) | 0x0001
+        desc = bytes(
+            [
+                0x0B,
+                ext & 0xFF,
+                (ext >> 8) & 0xFF,
+                (ext >> 16) & 0xFF,
+                (ext >> 24) & 0xFF,
+                0xA1,
+                0x01,  # Application
+                0x09,
+                0x99,  # nested usage should be ignored as non-top-level
+                0xA1,
+                0x02,  # Logical
+                0xC0,
+                0xC0,
+            ]
+        )
+        self.assertEqual(parse_top_level_collections(desc), [(0x0059, 0x0001)])
+
+    def test_find_ally_hid_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs_hidraw = Path(tmp) / "hidraw"
+            dev_dir = Path(tmp) / "dev"
+            dev_dir.mkdir()
+
+            # hidraw0: unrelated device
+            h0 = sysfs_hidraw / "hidraw0" / "device"
+            h0.mkdir(parents=True)
+            (h0 / "uevent").write_text("HID_ID=0003:00001234:00005678\nHID_NAME=Other\n")
+            (h0 / "report_descriptor").write_bytes(_make_vendor_descriptor(0x0001, 0x0006))
+
+            # hidraw3: ASUS RGB (0xFF31:0x0080)
+            h3 = sysfs_hidraw / "hidraw3" / "device"
+            h3.mkdir(parents=True)
+            (h3 / "uevent").write_text(
+                "HID_ID=0003:00000B05:00001B4C\nHID_NAME=ASUSTeK Computer Inc. N-KEY Device\n"
+            )
+            (h3 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
+
+            # hidraw5: ASUS Dynamic Lighting (0x0059:0x0001)
+            h5 = sysfs_hidraw / "hidraw5" / "device"
+            h5.mkdir(parents=True)
+            (h5 / "uevent").write_text(
+                "HID_ID=0003:00000B05:00001B4C\nHID_NAME=ASUSTeK Computer Inc. N-KEY Device\n"
+            )
+            (h5 / "report_descriptor").write_bytes(_make_vendor_descriptor(0x0059, 0x0001))
+
+            rgb, dyn = find_ally_hid_paths(str(sysfs_hidraw), str(dev_dir))
+            self.assertIsNotNone(rgb)
+            self.assertIsNotNone(dyn)
+            assert rgb is not None and dyn is not None
+            self.assertEqual(rgb.path, str(dev_dir / "hidraw3"))
+            self.assertEqual(dyn.path, str(dev_dir / "hidraw5"))
+
+
+class TestProtocol(unittest.TestCase):
+    def test_config_rgb_flags(self) -> None:
+        self.assertEqual(build_config_rgb(False, False)[:5], bytes([0x5A, 0xD1, 0x09, 0x01, 0x02]))
+        self.assertEqual(build_config_rgb(True, False)[:5], bytes([0x5A, 0xD1, 0x09, 0x01, 0x0B]))
+        self.assertEqual(build_config_rgb(False, True)[:5], bytes([0x5A, 0xD1, 0x09, 0x01, 0x06]))
+        self.assertEqual(build_config_rgb(True, True)[:5], bytes([0x5A, 0xD1, 0x09, 0x01, 0x0F]))
+        self.assertEqual(len(build_config_rgb(True, True)), REPORT_SIZE)
+
+    def test_brightness_mapping(self) -> None:
+        self.assertEqual(percent_to_hid_level(0), 0)
+        self.assertEqual(percent_to_hid_level(20), 1)
+        self.assertEqual(percent_to_hid_level(50), 2)
+        self.assertEqual(percent_to_hid_level(100), 3)
+        self.assertEqual(build_brightness(3)[:5], bytes([0x5A, 0xBA, 0xC5, 0xC4, 0x03]))
+
+    def test_mode_commands(self) -> None:
+        solid = build_mode_command("all", "solid", 10, 20, 30)
+        self.assertEqual(len(solid), REPORT_SIZE)
+        self.assertEqual(solid[:8], bytes([0x5A, 0xB3, 0x00, 0x00, 10, 20, 30, 0x00]))
+
+        breathing = build_mode_command(
+            "all", "breathing", 255, 0, 0, r2=0, g2=0, b2=255, speed="high"
+        )
+        self.assertEqual(
+            breathing[:13],
+            bytes([0x5A, 0xB3, 0x00, 0x01, 255, 0, 0, 0xF5, 0x00, 0x00, 0, 0, 255]),
+        )
+
+        rainbow_left = build_mode_command(
+            "all", "rainbow", 255, 255, 255, speed="low", direction="left"
+        )
+        self.assertEqual(
+            rainbow_left[:9],
+            bytes([0x5A, 0xB3, 0x00, 0x03, 0, 0, 0, 0xE1, 0x01]),
+        )
+
+        strobing = build_mode_command("left_right", "strobing", 100, 150, 200, speed="medium")
+        self.assertEqual(
+            strobing[:8],
+            bytes([0x5A, 0xB3, 0x02, 0x0A, 100, 150, 200, 0xEB]),
+        )
+
+    def test_sequence_zones_and_scaling(self) -> None:
+        self.assertEqual(scale_rgb(200, 100, 50, 50), (100, 50, 25))
+        seq = build_sequence_for_state(
+            mode="zones",
+            brightness_pct=50,
+            color=(0, 0, 0),
+            color2=(0, 0, 0),
+            zones=[(200, 0, 0), (0, 200, 0), (0, 0, 200), (200, 200, 0)],
+            include_init=True,
+        )
+        self.assertEqual(seq[0], RGB_INIT)
+        self.assertEqual(seq[1], build_brightness(3))
+        self.assertEqual(seq[2][:7], bytes([0x5A, 0xB3, 0x01, 0x00, 100, 0, 0]))
+        self.assertEqual(seq[3][:7], bytes([0x5A, 0xB3, 0x02, 0x00, 0, 100, 0]))
+        self.assertEqual(seq[4][:7], bytes([0x5A, 0xB3, 0x03, 0x00, 0, 0, 100]))
+        self.assertEqual(seq[5][:7], bytes([0x5A, 0xB3, 0x04, 0x00, 100, 100, 0]))
+        self.assertEqual(seq[6], RGB_SET)
+        self.assertEqual(seq[7], RGB_APPLY)
+
+
+class TestBatteryAndSettings(unittest.TestCase):
+    def test_battery_gradient_and_charging(self) -> None:
+        self.assertEqual(battery_gradient_color(0), (255, 0, 0))
+        self.assertEqual(battery_gradient_color(50), (255, 255, 0))
+        self.assertEqual(battery_gradient_color(100), (0, 255, 0))
+
+        self.assertEqual(
+            battery_effect_for_state(40, "Charging", charging_pulse=True)[0],
+            "breathing",
+        )
+        self.assertEqual(
+            battery_effect_for_state(40, "Discharging", charging_pulse=True)[0],
+            "solid",
+        )
+        self.assertEqual(
+            battery_effect_for_state(100, "Full", charging_pulse=True),
+            ("solid", (0, 255, 0), (0, 0, 0)),
+        )
+
+    def test_settings_normalization_and_persistence(self) -> None:
+        norm = normalize_settings(
+            {
+                "mode": "invalid_mode",
+                "brightness": 150,
+                "color": [300, -5, 128],
+                "language": "pl",
+            }
+        )
+        self.assertEqual(norm["mode"], DEFAULT_SETTINGS["mode"])
+        self.assertEqual(norm["brightness"], 100)
+        self.assertEqual(norm["color"], [255, 0, 128])
+        self.assertEqual(norm["language"], "pl")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(tmp)
+            saved = store.save({"mode": "rainbow", "brightness": 45, "direction": "left"})
+            reloaded = store.load()
+            self.assertEqual(saved, reloaded)
+            self.assertEqual(reloaded["mode"], "rainbow")
+            self.assertEqual(reloaded["brightness"], 45)
+            self.assertEqual(reloaded["direction"], "left")
+
+
+class TestControllerIntegration(unittest.TestCase):
+    def test_controller_applies_dynlight_config_and_sleep_anim(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sysfs_hidraw = root / "hidraw"
+            dev_dir = root / "dev"
+            leds_dir = root / "leds" / "ally:rgb:joystick_rings"
+            ps_dir = root / "power_supply" / "BAT0"
+            dev_dir.mkdir(parents=True)
+            leds_dir.mkdir(parents=True)
+            ps_dir.mkdir(parents=True)
+
+            # Setup fake sysfs LED & battery
+            (leds_dir / "sleep_animation").write_text("0\n")
+            (leds_dir / "brightness").write_text("0\n")
+            (leds_dir / "multi_index").write_text("rgb rgb rgb rgb\n")
+            (leds_dir / "multi_intensity").write_text("0 0 0 0\n")
+            (ps_dir / "capacity").write_text("75\n")
+            (ps_dir / "status").write_text("Charging\n")
+
+            # Setup fake hidraw3 (RGB) and hidraw5 (DynLight)
+            h3 = sysfs_hidraw / "hidraw3" / "device"
+            h3.mkdir(parents=True)
+            (h3 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h3 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
+
+            h5 = sysfs_hidraw / "hidraw5" / "device"
+            h5.mkdir(parents=True)
+            (h5 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h5 / "report_descriptor").write_bytes(_make_vendor_descriptor(0x0059, 0x0001))
+
+            transport = MockTransport()
+            ctrl = AllyRgbController(
+                transport=transport,
+                sysfs_hidraw_dir=str(sysfs_hidraw),
+                dev_dir=str(dev_dir),
+                sysfs_leds_dir=str(root / "leds"),
+                power_supply_dir=str(root / "power_supply"),
+            )
+
+            settings = normalize_settings(
+                {
+                    "mode": "solid",
+                    "brightness": 100,
+                    "color": [255, 64, 0],
+                    "sleep_animation": True,
+                    "boot_animation": True,
+                }
+            )
+            ok = ctrl.apply(settings, force_reinit=True)
+            self.assertTrue(ok)
+            self.assertEqual((leds_dir / "sleep_animation").read_text(), "1")
+            self.assertEqual(transport.writes[0], (str(dev_dir / "hidraw5"), DYNAMIC_LIGHTING_DISABLE))
+            self.assertEqual(transport.writes[1], (str(dev_dir / "hidraw3"), build_config_rgb(True, False)))
+            self.assertEqual(transport.writes[2], (str(dev_dir / "hidraw3"), RGB_INIT))
+
+
+if __name__ == "__main__":
+    unittest.main()
