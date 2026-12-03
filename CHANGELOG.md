@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Fix `busctl monitor` / `gdbus monitor` 4 KB pipe block-buffering by wrapping with `stdbuf -oL`, ensuring instant `PrepareForSleep(false)` wakeup events.
+- Restore `sysfs` `brightness` when stuck at `0` after overnight suspend *before* sending HID mode frames, and stop writing `multi_intensity` after HID commands.
+- Open `/dev/hidraw*` blocking (`os.O_RDWR`) with a 5 ms inter-frame delay so the ASUS MCU does not drop reports on resume.
+
 ## 0.1.2
 
 - Multi-stage suspend/resume recovery (`+0.5s`, `+2.0s`, `+5.0s`) via non-blocking async task triggered by D-Bus `PrepareForSleep(false)` and clock-jump detection (`wall_delta - mono_delta > 2.5s`).

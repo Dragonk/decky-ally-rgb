@@ -144,7 +144,7 @@ class AllyRgbService:
         last_wall = time.time()
         last_mono = time.monotonic()
         while self._running:
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(1.0)
             now_wall = time.time()
             now_mono = time.monotonic()
             wall_delta = now_wall - last_wall
@@ -198,6 +198,11 @@ class AllyRgbService:
 
         if not cmd:
             return
+
+        # Wrap with `stdbuf -oL` so glibc stdio does not block-buffer `busctl`
+        # or `gdbus` stdout into 4 KB chunks when piped.
+        if shutil.which("stdbuf"):
+            cmd = ["stdbuf", "-oL", *cmd]
 
         while self._running:
             try:

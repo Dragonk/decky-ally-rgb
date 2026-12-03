@@ -321,7 +321,9 @@ class TestControllerIntegration(unittest.TestCase):
             # Simulate kernel resetting brightness to 0 on resume
             (leds_dir / "brightness").write_text("0\n")
             self.assertEqual(ctrl.needs_reinit(settings), "sysfs-brightness-zero")
-            (leds_dir / "brightness").write_text("200\n")
+            self.assertTrue(ctrl.apply(settings, force_reinit=True))
+            self.assertEqual((leds_dir / "brightness").read_text().strip(), "255")
+            self.assertIsNone(ctrl.needs_reinit(settings))
 
             # Simulate sleep_animation drift
             (leds_dir / "sleep_animation").write_text("1\n")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from typing import Any, Protocol
 
 from .battery import battery_effect_for_state
@@ -13,7 +14,6 @@ from .protocol import (
     DYNAMIC_LIGHTING_DISABLE,
     build_config_rgb,
     build_sequence_for_state,
-    scale_rgb,
 )
 from .sysfs import (
     find_ally_led_sysfs_dir,
@@ -43,7 +43,7 @@ class LinuxHidrawTransport:
         fd = self._fds.get(path)
         if fd is not None:
             return fd
-        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDWR)
         self._fds[path] = fd
         return fd
 
@@ -264,12 +264,23 @@ class AllyRgbController:
             need_init = force_reinit or (self._last_mode != hw_mode)
 
             try:
+                # Ensure kernel sysfs LED brightness is not stuck at 0 before sending
+                # HID mode frames (sysfs writes can trigger kernel HID commands, so this
+                # must happen BEFORE build_sequence_for_state).
+                if self._sysfs_led_dir and hw_mode != "disabled" and brightness > 0:
+                    cur_sysfs_bright = read_sysfs_brightness(self._sysfs_led_dir)
+                    if cur_sysfs_bright == 0 or (
+                        hw_mode in ("solid", "zones") and cur_sysfs_bright != 255
+                    ):
+                        write_sysfs_brightness(self._sysfs_led_dir, 100)
+
                 if self._last_config_rgb != cfg_key:
                     self.transport.write(
                         self._rgb_dev.path, build_config_rgb(boot=boot, charging=charging)
                     )
                     self._last_config_rgb = cfg_key
                     need_init = True
+                    time.sleep(0.005)
 
                 frames = build_sequence_for_state(
                     mode=hw_mode,
@@ -283,19 +294,11 @@ class AllyRgbController:
                 )
                 for frame in frames:
                     self.transport.write(self._rgb_dev.path, frame)
+                    time.sleep(0.005)
 
-                # Keep sysfs brightness synchronized for solid/zones when present
-                if self._sysfs_led_dir and hw_mode in ("disabled", "solid", "zones"):
-                    if hw_mode == "zones" and len(zones) == 4:
-                        scaled = [scale_rgb(r, g, b, brightness) for r, g, b in zones]
-                        write_sysfs_zones(self._sysfs_led_dir, scaled)
-                    elif hw_mode == "solid":
-                        write_sysfs_zones(
-                            self._sysfs_led_dir,
-                            [scale_rgb(*color1, brightness)] * 4,
-                        )
-                    elif hw_mode == "disabled":
-                        write_sysfs_brightness(self._sysfs_led_dir, 0)
+                # Keep sysfs brightness synchronized for disabled state
+                if self._sysfs_led_dir and hw_mode == "disabled":
+                    write_sysfs_brightness(self._sysfs_led_dir, 0)
 
                 self._last_mode = hw_mode
                 return True
