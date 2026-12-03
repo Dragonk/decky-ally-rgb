@@ -19,7 +19,6 @@ from .sysfs import (
     find_ally_led_sysfs_dir,
     read_battery_info,
     read_sleep_animation,
-    read_sysfs_brightness,
     write_sleep_animation,
     write_sysfs_brightness,
     write_sysfs_zones,
@@ -160,14 +159,6 @@ class AllyRgbController:
                 if actual_sleep is not None and actual_sleep != expected_sleep:
                     return "sysfs-sleep-anim-drift"
 
-                enabled = bool(settings.get("enabled", True))
-                mode = settings.get("mode", "solid")
-                brightness = int(settings.get("brightness", 80))
-                if enabled and mode != "disabled" and brightness > 0:
-                    actual_bright = read_sysfs_brightness(self._sysfs_led_dir)
-                    if actual_bright == 0:
-                        return "sysfs-brightness-zero"
-
             return None
 
     def _disable_dynamic_lighting_locked(self) -> bool:
@@ -264,23 +255,13 @@ class AllyRgbController:
             need_init = force_reinit or (self._last_mode != hw_mode)
 
             try:
-                # Ensure kernel sysfs LED brightness is not stuck at 0 before sending
-                # HID mode frames (sysfs writes can trigger kernel HID commands, so this
-                # must happen BEFORE build_sequence_for_state).
-                if self._sysfs_led_dir and hw_mode != "disabled" and brightness > 0:
-                    cur_sysfs_bright = read_sysfs_brightness(self._sysfs_led_dir)
-                    if cur_sysfs_bright == 0 or (
-                        hw_mode in ("solid", "zones") and cur_sysfs_bright != 255
-                    ):
-                        write_sysfs_brightness(self._sysfs_led_dir, 100)
-
                 if self._last_config_rgb != cfg_key:
                     self.transport.write(
                         self._rgb_dev.path, build_config_rgb(boot=boot, charging=charging)
                     )
                     self._last_config_rgb = cfg_key
                     need_init = True
-                    time.sleep(0.005)
+                    time.sleep(0.01)
 
                 frames = build_sequence_for_state(
                     mode=hw_mode,
@@ -294,11 +275,7 @@ class AllyRgbController:
                 )
                 for frame in frames:
                     self.transport.write(self._rgb_dev.path, frame)
-                    time.sleep(0.005)
-
-                # Keep sysfs brightness synchronized for disabled state
-                if self._sysfs_led_dir and hw_mode == "disabled":
-                    write_sysfs_brightness(self._sysfs_led_dir, 0)
+                    time.sleep(0.01)
 
                 self._last_mode = hw_mode
                 return True

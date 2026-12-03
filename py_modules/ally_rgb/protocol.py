@@ -81,6 +81,9 @@ def percent_to_hid_level(brightness_pct: int) -> int:
 
 
 # Static protocol frames
+RGB_AURA_RESET: bytes = pad_report([FEATURE_KBD_DRIVER, 0xC0, 0x00, 0x01])
+RGB_AURA_ON: bytes = pad_report([FEATURE_KBD_DRIVER, 0xBC])
+
 RGB_INIT: bytes = pad_report(
     [
         FEATURE_KBD_DRIVER,
@@ -176,7 +179,7 @@ def build_sequence_for_state(
     cmds: list[bytes] = []
 
     if include_init:
-        cmds.append(RGB_INIT)
+        cmds.extend([RGB_AURA_RESET, RGB_AURA_ON, RGB_INIT])
 
     if mode == "disabled" or pct == 0:
         cmds.append(build_brightness(0))

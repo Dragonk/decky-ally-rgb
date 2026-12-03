@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- Send ASUS Aura reset/unstick (`0x5A 0xC0 0x00 0x01`) and Aura on (`0x5A 0xBC`) before `RGB_INIT` whenever initializing or resuming from sleep — verified on ROG Xbox Ally X (RC73XA) to wake LEDs after overnight suspend.
+- Stop writing `sysfs` `brightness` / `multi_intensity` when HID `/dev/hidraw*` is active, as `asus_rog_ally` `sysfs` writes with `multi_intensity=0 0 0 0` extinguish the LEDs.
+
 ## 0.1.3
 
 - Fix `busctl monitor` / `gdbus monitor` 4 KB pipe block-buffering by wrapping with `stdbuf -oL`, ensuring instant `PrepareForSleep(false)` wakeup events.

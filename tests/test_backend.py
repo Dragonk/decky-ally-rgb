@@ -20,6 +20,8 @@ from ally_rgb.protocol import (
     DYNAMIC_LIGHTING_DISABLE,
     REPORT_SIZE,
     RGB_APPLY,
+    RGB_AURA_ON,
+    RGB_AURA_RESET,
     RGB_INIT,
     RGB_SET,
     build_brightness,
@@ -181,14 +183,16 @@ class TestProtocol(unittest.TestCase):
             zones=[(200, 0, 0), (0, 200, 0), (0, 0, 200), (200, 200, 0)],
             include_init=True,
         )
-        self.assertEqual(seq[0], RGB_INIT)
-        self.assertEqual(seq[1], build_brightness(3))
-        self.assertEqual(seq[2][:7], bytes([0x5A, 0xB3, 0x01, 0x00, 100, 0, 0]))
-        self.assertEqual(seq[3][:7], bytes([0x5A, 0xB3, 0x02, 0x00, 0, 100, 0]))
-        self.assertEqual(seq[4][:7], bytes([0x5A, 0xB3, 0x03, 0x00, 0, 0, 100]))
-        self.assertEqual(seq[5][:7], bytes([0x5A, 0xB3, 0x04, 0x00, 100, 100, 0]))
-        self.assertEqual(seq[6], RGB_SET)
-        self.assertEqual(seq[7], RGB_APPLY)
+        self.assertEqual(seq[0], RGB_AURA_RESET)
+        self.assertEqual(seq[1], RGB_AURA_ON)
+        self.assertEqual(seq[2], RGB_INIT)
+        self.assertEqual(seq[3], build_brightness(3))
+        self.assertEqual(seq[4][:7], bytes([0x5A, 0xB3, 0x01, 0x00, 100, 0, 0]))
+        self.assertEqual(seq[5][:7], bytes([0x5A, 0xB3, 0x02, 0x00, 0, 100, 0]))
+        self.assertEqual(seq[6][:7], bytes([0x5A, 0xB3, 0x03, 0x00, 0, 0, 100]))
+        self.assertEqual(seq[7][:7], bytes([0x5A, 0xB3, 0x04, 0x00, 100, 100, 0]))
+        self.assertEqual(seq[8], RGB_SET)
+        self.assertEqual(seq[9], RGB_APPLY)
 
 
 class TestBatteryAndSettings(unittest.TestCase):
@@ -288,7 +292,9 @@ class TestControllerIntegration(unittest.TestCase):
             self.assertEqual((leds_dir / "sleep_animation").read_text(), "1")
             self.assertEqual(transport.writes[0], (str(dev_dir / "hidraw5"), DYNAMIC_LIGHTING_DISABLE))
             self.assertEqual(transport.writes[1], (str(dev_dir / "hidraw3"), build_config_rgb(True, False)))
-            self.assertEqual(transport.writes[2], (str(dev_dir / "hidraw3"), RGB_INIT))
+            self.assertEqual(transport.writes[2], (str(dev_dir / "hidraw3"), RGB_AURA_RESET))
+            self.assertEqual(transport.writes[3], (str(dev_dir / "hidraw3"), RGB_AURA_ON))
+            self.assertEqual(transport.writes[4], (str(dev_dir / "hidraw3"), RGB_INIT))
 
     def test_needs_reinit_detects_sysfs_and_hidraw_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -300,7 +306,7 @@ class TestControllerIntegration(unittest.TestCase):
             leds_dir.mkdir(parents=True)
 
             (leds_dir / "sleep_animation").write_text("0\n")
-            (leds_dir / "brightness").write_text("200\n")
+            (leds_dir / "brightness").write_text("128\n")
 
             h3 = sysfs_hidraw / "hidraw3" / "device"
             h3.mkdir(parents=True)
@@ -317,13 +323,8 @@ class TestControllerIntegration(unittest.TestCase):
             settings = normalize_settings({"mode": "color_cycle", "brightness": 80, "sleep_animation": False})
             self.assertTrue(ctrl.apply(settings, force_reinit=True))
             self.assertIsNone(ctrl.needs_reinit(settings))
-
-            # Simulate kernel resetting brightness to 0 on resume
-            (leds_dir / "brightness").write_text("0\n")
-            self.assertEqual(ctrl.needs_reinit(settings), "sysfs-brightness-zero")
-            self.assertTrue(ctrl.apply(settings, force_reinit=True))
-            self.assertEqual((leds_dir / "brightness").read_text().strip(), "255")
-            self.assertIsNone(ctrl.needs_reinit(settings))
+            # sysfs brightness must remain untouched when HID is active
+            self.assertEqual((leds_dir / "brightness").read_text().strip(), "128")
 
             # Simulate sleep_animation drift
             (leds_dir / "sleep_animation").write_text("1\n")
