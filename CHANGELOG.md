@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.17
+
+- Expand the KDE tray context menu to match the audio applet's level of control: all modes (Static, Breathing, Color Cycle, Rainbow, Strobing, 4 Zones, Battery, Off), brightness presets (25/50/75/100%), speed (Low/Medium/High), direction (Left/Right), sleep animation, boot/shutdown animation and charging animation, plus Reinitialize.
+- The full popup still has the continuous sliders and RGB channel controls; the context menu now exposes the common actions directly.
+- No protocol/lighting changes.
+
 ## 0.1.16
 
 - **Fix the actual System Tray registration mechanism.** Plasma's system tray (`plasmoidregistry.cpp`) only auto-adds applets that expose `X-Plasma-NotificationAreaCategory` **and** are `KPlugin.EnabledByDefault: true`. Our metadata had the category but not `EnabledByDefault`, so Plasma registered the type (`known=true`) but never enabled it.
