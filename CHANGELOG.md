@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7
+
+- **Do not write `brightness`/`multi_intensity` at all while the HID device is available.** Those writes set `led_rgb_data.initialized` in `asus_rog_ally`, which then restores a static colour (observed as `255 255 255 255` / brightness 76 = pure blue) and overrides the Aura animation. The plugin now sends only HID FEATURE frames; sysfs is used only as a fallback when `/dev/hidraw*` is absent.
+- Removed suspend-time sysfs arming as well. Resume recovery relies on the FEATURE path, which is now verified to work on RC73XA. This also removes the blue flash after resume caused by the driver restoring an old static colour.
+- **Reboot once after installing this version** so `asus_rog_ally` starts with `led_rgb_data.initialized = false` and any stale blue static state from 0.1.5 is cleared.
+
 ## 0.1.6
 
 - **Stop fighting the MCU/kernel driver during normal use.** The plugin no longer rewrites `brightness`/`multi_intensity` on every settings change. That write made `asus_rog_ally` schedule its own static `set_leds` work, which could overwrite a running Aura effect and cause random off/blue flashes.

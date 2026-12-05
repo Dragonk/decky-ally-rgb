@@ -38,7 +38,6 @@ class AllyRgbService:
         self._dbus_proc: asyncio.subprocess.Process | None = None
         self._last_battery_signature: tuple[str, tuple[int, int, int], tuple[int, int, int]] | None = None
         self._last_resume_mono: float = 0.0
-        self._last_suspend_mono: float = 0.0
 
     async def start(self) -> None:
         """Apply initial settings and start background monitors."""
@@ -143,16 +142,6 @@ class AllyRgbService:
                 if not ok:
                     self.logger.warning("RGB recovery attempt failed; will retry")
 
-    async def _handle_suspend(self, source: str) -> None:
-        """Arm the kernel LED state just before logind suspends the system."""
-        now = time.monotonic()
-        if (now - self._last_suspend_mono) < 3.0:
-            return
-        self._last_suspend_mono = now
-        self.logger.info("System suspend detected (%s); arming LED restore state", source)
-        async with self._lock:
-            self.controller.arm_sysfs_restore(self.settings)
-
     async def _suspend_watch_loop(self) -> None:
         """Detect system resume via wall-clock vs monotonic drift."""
         last_wall = time.time()
@@ -239,15 +228,9 @@ class AllyRgbService:
                         if "boolean false" in lower or lower.endswith("false,)"):
                             await self._trigger_resume("dbus-PrepareForSleep")
                             saw_prepare = False
-                        elif "boolean true" in lower or lower.endswith("true,)"):
-                            await self._handle_suspend("dbus-PrepareForSleep")
-                            saw_prepare = False
                     elif saw_prepare:
                         if "boolean false" in lower or lower == "false":
                             await self._trigger_resume("dbus-PrepareForSleep")
-                            saw_prepare = False
-                        elif "boolean true" in lower or lower == "true":
-                            await self._handle_suspend("dbus-PrepareForSleep")
                             saw_prepare = False
             except asyncio.CancelledError:
                 raise

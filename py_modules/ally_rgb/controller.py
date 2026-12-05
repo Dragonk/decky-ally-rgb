@@ -254,52 +254,6 @@ class AllyRgbController:
         c2 = tuple(settings.get("color2", [255, 0, 128]))
         return (mode, (c1[0], c1[1], c1[2]), (c2[0], c2[1], c2[2]))
 
-    def _restore_colors(
-        self,
-        hw_mode: str,
-        color1: tuple[int, int, int],
-        zones: list[tuple[int, int, int]],
-        brightness: int,
-    ) -> tuple[list[tuple[int, int, int]], int]:
-        """Return a representative static colour for kernel suspend/resume.
-
-        `led_rgb_data.initialized` in `asus_rog_ally` is only set when
-        userspace writes the LED class. Arming it with the user's own colour
-        and brightness makes the driver restore something usable after resume
-        even before the plugin gets a chance to re-apply its animation.
-        """
-        if hw_mode == "disabled":
-            return [(0, 0, 0)] * 4, 0
-        pct = max(0, min(100, int(brightness)))
-        if hw_mode == "zones" and len(zones) == 4:
-            return list(zones), pct
-        return [color1] * 4, pct
-
-    def arm_sysfs_restore(self, settings: dict[str, Any]) -> bool:
-        """Arm the kernel LED class immediately before suspend.
-
-        `led_rgb_data.initialized` in `asus_rog_ally` is only set when
-        userspace writes the LED class. Doing this once on `PrepareForSleep`
-        lets the driver preserve the current colour across s2idle without the
-        plugin touching sysfs during normal mode changes.
-        """
-        with self._lock:
-            if self._sysfs_led_dir is None:
-                self._sysfs_led_dir = find_ally_led_sysfs_dir(self.sysfs_leds_dir)
-            if not self._sysfs_led_dir:
-                return False
-
-            hw_mode, color1, _ = self._resolve_effective_mode(settings)
-            brightness = int(settings.get("brightness", 80))
-            raw_zones = settings.get("zones", [])
-            zones = [(int(z[0]), int(z[1]), int(z[2])) for z in raw_zones[:4]]
-            colors, pct = self._restore_colors(
-                hw_mode, color1, zones, brightness
-            )
-            ok_brightness = write_sysfs_brightness(self._sysfs_led_dir, pct)
-            ok_zones = write_sysfs_zones(self._sysfs_led_dir, colors)
-            return ok_brightness or ok_zones
-
     def _apply_sysfs_only_locked(
         self,
         hw_mode: str,

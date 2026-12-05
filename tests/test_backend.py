@@ -413,14 +413,6 @@ class TestControllerIntegration(unittest.TestCase):
             # LED traffic must never go through the OUTPUT path.
             self.assertNotIn(str(dev_dir / "hidraw3"), [p for p, _ in transport.writes])
 
-            # Suspend-time arming is the only path that writes sysfs.
-            self.assertTrue(ctrl.arm_sysfs_restore(settings))
-            self.assertEqual((leds_dir / "brightness").read_text().strip(), "255")
-            self.assertEqual(
-                (leds_dir / "multi_intensity").read_text().strip(),
-                "16728064 16728064 16728064 16728064",
-            )
-
     def test_needs_reinit_detects_only_usb_reenumeration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
