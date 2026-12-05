@@ -12,5 +12,7 @@ Dedicated **Decky Loader** plugin for full hardware RGB control on **ASUS ROG Xb
 ## Quick Install
 
 ```bash
-curl -L https://github.com/Dragonk/decky-ally-rgb/releases/latest/download/Decky-Ally-RGB-v0.1.0.zip -o /tmp/decky-ally-rgb.zip && sudo unzip -o /tmp/decky-ally-rgb.zip -d ~/homebrew/plugins/ && rm -f /tmp/decky-ally-rgb.zip
+curl -fsSL https://raw.githubusercontent.com/Dragonk/rog-xbox-ally-x-steamos/main/decky-ally-rgb/install.sh | bash
 ```
+
+The installer downloads the newest `rgb-v*` release from the [xax fixes repository](https://github.com/Dragonk/rog-xbox-ally-x-steamos/releases) and restarts Decky Loader.

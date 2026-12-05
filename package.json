@@ -21,12 +21,13 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dragonk/decky-ally-rgb.git"
+    "url": "git+https://github.com/Dragonk/rog-xbox-ally-x-steamos.git",
+    "directory": "decky-ally-rgb/decky-plugin"
   },
   "bugs": {
-    "url": "https://github.com/Dragonk/decky-ally-rgb/issues"
+    "url": "https://github.com/Dragonk/rog-xbox-ally-x-steamos/issues"
   },
-  "homepage": "https://github.com/Dragonk/decky-ally-rgb#readme",
+  "homepage": "https://github.com/Dragonk/rog-xbox-ally-x-steamos/tree/main/decky-ally-rgb#readme",
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
     "@decky/ui": "^4.16.5",

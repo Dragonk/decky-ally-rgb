@@ -2,6 +2,7 @@
 
 ## 0.1.5
 
+- Source moved into [`Dragonk/rog-xbox-ally-x-steamos`](https://github.com/Dragonk/rog-xbox-ally-x-steamos) under `decky-ally-rgb/decky-plugin/`; releases now use `rgb-v*` tags.
 - **Fix silent RGB writes after resume on CachyOS/`asus_rog_ally`:** RGB frames are now sent as numbered **FEATURE** reports through `HIDIOCSFEATURE`, not as interrupt-OUT `os.write()` reports. Report `0x5A` has no OUTPUT report in the Ally descriptor, so the MCU silently ignored every write even though `write()` returned success.
 - **Use the correct HID pages:** Aura effects and brightness go to report `0x5D` (collection `0xFF31:0x0079`); xpad power/set_leds commands stay on `0x5A`. Device discovery now prefers `0x0079` and keeps `0x0080` as a legacy fallback.
 - Send the kernel-proven static `set_leds` frame (`0x5A 0xD1 0x08 0x0C` + four RGB zones) as a visible base before staging an Aura effect, so a rejected effect cannot leave the rings black.
