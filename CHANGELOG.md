@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.20
+
+- Remove the `Member enabled ... overrides` warning by renaming the applet's `enabled` property to `lightingEnabled`; it no longer shadows `PlasmoidItem.enabled`.
+- Full panel is a plain `ColumnLayout` with explicit preferred/minimum height, not a `ScrollView` root. This matches the working audio applet layout and gives Plasma a real popup size.
+- Keep the inline Colour 1 / Colour 2 tabs with R/G/B sliders and live swatches.
+- Installer no longer prints the long `SystrayContainmentId` JSON when the fallback command fails; `EnabledByDefault` handles tray registration.
+- No protocol/lighting changes.
+
 ## 0.1.19
 
 - Fix the KDE popup not opening. The full representation no longer relies on `QtQuick.Dialogs.ColorDialog` (which could fail to load in Plasma's QML environment) and no longer uses a bare `ScrollView` as the popup root.
