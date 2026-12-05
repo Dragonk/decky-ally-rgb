@@ -8,13 +8,24 @@ versa.
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import logging
 import os
+import subprocess
 import sys
 from typing import Any
 
 from .controller import AllyRgbController
+from .hid_descriptor import ASUS_VID, ROG_ALLY_PIDS, find_hidraw_devices
+from .protocol import (
+    RGB_APPLY,
+    RGB_SET,
+    build_brightness,
+    build_config_rgb,
+    build_mode_command,
+    build_xpad_set_leds,
+)
 from .settings import (
     DEFAULT_SETTINGS,
     VALID_DIRECTIONS,
@@ -23,7 +34,7 @@ from .settings import (
     SettingsStore,
     normalize_settings,
 )
-from .sysfs import read_battery_info
+from .sysfs import find_ally_led_sysfs_dir, read_battery_info
 
 
 def default_settings_dir() -> str:
@@ -65,6 +76,111 @@ def parse_bool(value: str) -> bool:
 def _controller() -> AllyRgbController:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
     return AllyRgbController(logging.getLogger("ally_rgb.cli"))
+
+
+def _read_text(path: str) -> str | None:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def _sysfs_snapshot() -> dict[str, str | None]:
+    led_dir = find_ally_led_sysfs_dir()
+    if not led_dir:
+        return {}
+    result: dict[str, str | None] = {"path": led_dir}
+    for attr in (
+        "brightness",
+        "max_brightness",
+        "multi_index",
+        "multi_intensity",
+        "sleep_animation",
+    ):
+        result[attr] = _read_text(os.path.join(led_dir, attr))
+    return result
+
+
+def _device_snapshot() -> list[dict[str, Any]]:
+    devices = find_hidraw_devices(vids=(ASUS_VID,), pids=ROG_ALLY_PIDS)
+    return [
+        {
+            "path": dev.path,
+            "sysfs": dev.sysfs_name,
+            "name": dev.name,
+            "collections": [
+                f"0x{page:04X}:0x{usage:04X}" for page, usage in dev.collections
+            ],
+            "reports": [
+                {"id": f"0x{rid:02X}", "type": rtype, "size": size}
+                for rid, rtype, size in dev.reports
+            ],
+        }
+        for dev in devices
+    ]
+
+
+def _tail_lines(path: str, count: int = 160) -> list[str]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()[-count:]
+    except OSError:
+        return []
+
+
+def _latest_plugin_log() -> dict[str, Any]:
+    pattern = os.path.expanduser("~/homebrew/logs/Decky Ally RGB/*.log")
+    files = glob.glob(pattern)
+    if not files:
+        return {"path": None, "tail": []}
+    latest = max(files, key=os.path.getmtime)
+    return {"path": latest, "tail": _tail_lines(latest)}
+
+
+def _journal_snapshot() -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {"kernel": [], "plugin_loader": []}
+    try:
+        kernel = subprocess.run(
+            ["journalctl", "-b", "-k", "--no-pager"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        ).stdout.splitlines()
+        result["kernel"] = [
+            line
+            for line in kernel
+            if any(
+                needle in line.lower()
+                for needle in ("usb 1-4", "asus_rog", "hidraw", "reset")
+            )
+        ][-80:]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        loader = subprocess.run(
+            ["journalctl", "-u", "plugin_loader", "-b", "--no-pager"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        ).stdout.splitlines()
+        result["plugin_loader"] = loader[-80:]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def diagnose(controller: AllyRgbController, settings: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "settings": settings,
+        "hardware": controller.discover(force=True),
+        "devices": _device_snapshot(),
+        "sysfs": _sysfs_snapshot(),
+        "plugin_log": _latest_plugin_log(),
+        "journal": _journal_snapshot(),
+    }
+
 
 
 def _state(controller: AllyRgbController, settings: dict[str, Any]) -> dict[str, Any]:
@@ -161,8 +277,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("json", help="print settings and hardware state as JSON")
+    sub.add_parser("diagnose", help="print HID, sysfs and plugin logs for troubleshooting")
     sub.add_parser("apply", help="re-apply the saved profile")
     sub.add_parser("reinit", help="close/reopen HID and re-apply")
+
+    debug_parser = sub.add_parser("debug", help="send a raw test frame")
+    debug_parser.add_argument(
+        "kind",
+        choices=["status", "xpad-red", "aura-red", "aura-cycle", "off"],
+    )
 
     set_parser = sub.add_parser("set", help="change one setting")
     set_parser.add_argument(
@@ -202,6 +325,60 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "json":
             result = _state(controller, settings)
+        elif args.command == "diagnose":
+            result = diagnose(controller, settings)
+        elif args.command == "debug":
+            if args.kind == "status":
+                result = {
+                    "ok": True,
+                    "hardware": controller.discover(force=True),
+                    "devices": _device_snapshot(),
+                    "sysfs": _sysfs_snapshot(),
+                }
+            else:
+                if args.kind == "xpad-red":
+                    frames = [
+                        build_config_rgb(),
+                        build_xpad_set_leds([(255, 0, 0)] * 4),
+                    ]
+                elif args.kind == "aura-red":
+                    frames = [
+                        build_config_rgb(),
+                        build_brightness(3),
+                        build_mode_command("all", "solid", 255, 0, 0),
+                        RGB_SET,
+                        RGB_APPLY,
+                    ]
+                elif args.kind == "aura-cycle":
+                    frames = [
+                        build_config_rgb(),
+                        build_brightness(3),
+                        build_mode_command(
+                            "all",
+                            "color_cycle",
+                            0,
+                            0,
+                            0,
+                            speed="medium",
+                            direction="right",
+                        ),
+                        RGB_SET,
+                        RGB_APPLY,
+                    ]
+                else:  # off
+                    frames = [
+                        build_brightness(0),
+                        build_mode_command("all", "solid", 0, 0, 0),
+                        RGB_SET,
+                        RGB_APPLY,
+                        build_xpad_set_leds([(0, 0, 0)] * 4),
+                    ]
+                ok = controller.send_frames(frames, force_reinit=True)
+                result = {
+                    "ok": ok,
+                    "debug": args.kind,
+                    "hardware": controller.discover(force=False),
+                }
         elif args.command == "apply":
             result = _apply_and_report(store, controller, settings)
         elif args.command == "reinit":

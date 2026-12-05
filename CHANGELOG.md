@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11
+
+- **Fix installer version selection.** GitHub returns releases in creation order, not semver order, so `install.sh`/`install-kde.sh` could pick 0.1.9 even when 0.1.10 existed. Both now sort `rgb-v*` tags with `sort -V` and install the highest version.
+- **Select the HID interface by report IDs, not only by collection.** The parser now reads Input/Output/Feature report IDs. The controller prefers the interface that exposes FEATURE reports `0x5D` and `0x5A` (the same reports `asus_rog_ally` uses), with `0xFF31:0x0079`/`0x0080` as tie-breakers. This handles the case where the gamepad/config interface is the one the kernel drives.
+- Added `ally-rgb diagnose` (settings, all ASUS hidraw devices, report IDs/sizes, sysfs, latest Decky log, kernel/plugin_loader journal) and `ally-rgb debug xpad-red|aura-red|aura-cycle|off|status` for on-device protocol testing.
+- KDE installer now adds `Ally RGB` to the first Plasma panel automatically when `qdbus`/`qdbus6` is available; falls back to the manual Add Widgets instruction.
+
 ## 0.1.10
 
 - Removed the static `set_leds` base frame from every mode. It was sent before the Aura effect and showed the primary colour (blue in the default profile) for a moment at boot, on resume and on each of the startup recovery retries. All modes now use only the `0x5D` Aura frames, so switching modes no longer flashes blue before the animation starts.

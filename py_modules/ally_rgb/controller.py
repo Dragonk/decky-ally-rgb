@@ -154,6 +154,35 @@ class AllyRgbController:
         else:
             self.transport.write(path, data)
 
+    def send_frames(self, frames: list[bytes], force_reinit: bool = True) -> bool:
+        """Send raw diagnostic frames without touching settings."""
+        with self._lock:
+            if force_reinit:
+                self.transport.close()
+                self._rgb_dev = None
+                self._dynlight_dev = None
+                self._dynamic_lighting_disabled = False
+            if self._rgb_dev is None:
+                self._rgb_dev, self._dynlight_dev = find_ally_hid_paths(
+                    sysfs_hidraw_dir=self.sysfs_hidraw_dir,
+                    dev_dir=self.dev_dir,
+                )
+            if self._rgb_dev is None:
+                return False
+            self._disable_dynamic_lighting_locked()
+            try:
+                for frame in frames:
+                    self._write_feature(self._rgb_dev.path, frame)
+                    time.sleep(0.01)
+                return True
+            except OSError as exc:
+                self.logger.warning("Diagnostic HID write failed: %s", exc)
+                self.transport.close()
+                self._rgb_dev = None
+                self._dynlight_dev = None
+                self._dynamic_lighting_disabled = False
+                return False
+
     def discover(self, force: bool = False) -> dict[str, Any]:
         """Discover HID nodes and sysfs LED path."""
         with self._lock:

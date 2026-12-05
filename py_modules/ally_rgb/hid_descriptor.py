@@ -36,9 +36,16 @@ class HidrawDeviceInfo:
     pid: int
     name: str
     collections: tuple[tuple[int, int], ...]
+    reports: tuple[tuple[int, str, int], ...] = ()
 
     def has_collection(self, usage_page: int, usage: int) -> bool:
         return (usage_page, usage) in self.collections
+
+    def has_report(self, report_id: int, report_type: str) -> bool:
+        return any(
+            rid == report_id and rtype == report_type
+            for rid, rtype, _size in self.reports
+        )
 
 
 def parse_top_level_collections(descriptor: bytes) -> list[tuple[int, int]]:
@@ -110,6 +117,57 @@ def parse_top_level_collections(descriptor: bytes) -> list[tuple[int, int]]:
     return collections
 
 
+def parse_reports(descriptor: bytes) -> list[tuple[int, str, int]]:
+    """Return `(report_id, type, byte_size)` for Input/Output/Feature items.
+
+    `type` is `"input"`, `"output"` or `"feature"`. The size excludes the
+    report ID byte, matching the values shown by `hidrd`/`usbhid-dump`.
+    """
+    reports: list[tuple[int, str, int]] = []
+    report_id = 0
+    report_size = 0
+    report_count = 0
+    i = 0
+    length = len(descriptor)
+
+    while i < length:
+        prefix = descriptor[i]
+        i += 1
+        if prefix == 0xFE:  # long item
+            if i + 2 > length:
+                break
+            data_size = descriptor[i]
+            i += 2 + data_size
+            continue
+
+        size_code = prefix & 0x03
+        data_size = 4 if size_code == 3 else size_code
+        item_type = (prefix >> 2) & 0x03
+        tag = (prefix >> 4) & 0x0F
+        if i + data_size > length:
+            break
+        raw = descriptor[i : i + data_size]
+        i += data_size
+        value = int.from_bytes(raw, "little", signed=False) if data_size else 0
+
+        if item_type == 1:  # Global
+            if tag == 0x07:
+                report_size = value
+            elif tag == 0x08:
+                report_id = value
+            elif tag == 0x09:
+                report_count = value
+        elif item_type == 0:  # Main
+            report_type = {0x08: "input", 0x09: "output", 0x0B: "feature"}.get(tag)
+            if report_type is not None:
+                byte_size = (report_size * report_count + 7) // 8
+                entry = (report_id, report_type, byte_size)
+                if entry not in reports:
+                    reports.append(entry)
+
+    return reports
+
+
 def _parse_uevent(uevent_text: str) -> tuple[int, int, str]:
     """Extract `(vid, pid, name)` from a hidraw `device/uevent` file."""
     vid = 0
@@ -162,6 +220,7 @@ def find_hidraw_devices(
             continue
 
         collections = tuple(parse_top_level_collections(descriptor))
+        reports = tuple(parse_reports(descriptor))
         results.append(
             HidrawDeviceInfo(
                 path=os.path.join(dev_dir, sysfs_name),
@@ -170,6 +229,7 @@ def find_hidraw_devices(
                 pid=pid,
                 name=name,
                 collections=collections,
+                reports=reports,
             )
         )
     return results
@@ -188,15 +248,24 @@ def find_ally_hid_paths(
     )
     rgb_dev: HidrawDeviceInfo | None = None
     dynlight_dev: HidrawDeviceInfo | None = None
+
+    def score(dev: HidrawDeviceInfo) -> int:
+        value = 0
+        if dev.has_collection(RGB_USAGE_PAGE, RGB_USAGE):
+            value += 4
+        if dev.has_collection(RGB_USAGE_PAGE, RGB_USAGE_LEGACY):
+            value += 2
+        if dev.has_report(0x5D, "feature"):
+            value += 16
+        if dev.has_report(0x5A, "feature"):
+            value += 8
+        return value
+
+    candidates = [dev for dev in devices if score(dev) > 0]
+    if candidates:
+        rgb_dev = max(candidates, key=score)
     for dev in devices:
-        if rgb_dev is None and dev.has_collection(RGB_USAGE_PAGE, RGB_USAGE):
-            rgb_dev = dev
-        if dynlight_dev is None and dev.has_collection(DYNLIGHT_USAGE_PAGE, DYNLIGHT_USAGE):
+        if dev.has_collection(DYNLIGHT_USAGE_PAGE, DYNLIGHT_USAGE):
             dynlight_dev = dev
-    # Compatibility with older descriptors that only advertised 0x0080.
-    if rgb_dev is None:
-        for dev in devices:
-            if dev.has_collection(RGB_USAGE_PAGE, RGB_USAGE_LEGACY):
-                rgb_dev = dev
-                break
+            break
     return rgb_dev, dynlight_dev

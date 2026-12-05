@@ -19,7 +19,11 @@ from ally_rgb.controller import (
     LinuxHidrawTransport,
     _hid_iocsfeature,
 )
-from ally_rgb.hid_descriptor import find_ally_hid_paths, parse_top_level_collections
+from ally_rgb.hid_descriptor import (
+    find_ally_hid_paths,
+    parse_reports,
+    parse_top_level_collections,
+)
 from ally_rgb.protocol import (
     DYNAMIC_LIGHTING_DISABLE,
     REPORT_ID_LED,
@@ -104,6 +108,22 @@ class TestHidDescriptor(unittest.TestCase):
             ]
         )
         self.assertEqual(parse_top_level_collections(desc), [(0x0059, 0x0001)])
+
+    def test_parse_reports(self) -> None:
+        desc = bytes(
+            [
+                0x06, 0x31, 0xFF,  # Usage Page 0xFF31
+                0x0A, 0x79, 0x00,  # Usage 0x0079
+                0xA1, 0x01,        # Collection Application
+                0x85, 0x5D,        # Report ID 0x5D
+                0x75, 0x08,        # Report Size 8
+                0x95, 0x3F,        # Report Count 63
+                0x09, 0x01,        # Usage
+                0xB1, 0x02,        # Feature (data,var,abs)
+                0xC0,              # End Collection
+            ]
+        )
+        self.assertIn((0x5D, "feature", 63), parse_reports(desc))
 
     def test_find_ally_hid_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
