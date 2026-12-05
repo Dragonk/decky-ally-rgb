@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.13
+
+- KDE installer now also calls `systray.addWidget("org.deck.allyrgb")` inside the system-tray containment, not only writes `extraItems`. This is for Plasma 6 setups where `extraItems` alone does not instantiate the applet.
+- `ally-rgb diagnose` now includes a `plasma` section (via `qdbus6`/`qdbus`): whether the widget type is known, panel widget types, system-tray containment id, tray widget list, `extraItems` and `hiddenItems`. This shows exactly why the tray icon is missing.
+- No lighting/protocol changes.
+
 ## 0.1.12
 
 - **KDE applet is now registered in the system tray**, next to Ally DSP, not as a panel widget. The installer removes the accidental `org.deck.allyrgb` panel widget from 0.1.11, writes the plugin into the tray containment's `extraItems`, and restarts plasmashell.

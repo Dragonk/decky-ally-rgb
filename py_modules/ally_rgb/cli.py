@@ -13,6 +13,7 @@ import glob
 import json
 import logging
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -213,6 +214,60 @@ def _journal_snapshot() -> dict[str, list[str]]:
     return result
 
 
+def _plasma_snapshot() -> dict[str, Any]:
+    qdbus = shutil.which("qdbus6") or shutil.which("qdbus")
+    if not qdbus:
+        return {"error": "qdbus6/qdbus not found"}
+    script = """
+var lines = [];
+lines.push("known=" + (knownWidgetTypes.indexOf("org.deck.allyrgb") !== -1));
+for (var i = 0; i < panelIds.length; i++) {
+    var p = panelById(panelIds[i]);
+    if (!p) continue;
+    var ws = p.widgets();
+    var types = [];
+    for (var j = 0; j < ws.length; j++) types.push(ws[j].type);
+    lines.push("panel " + panelIds[i] + ": " + types.join(","));
+    for (var j = 0; j < ws.length; j++) {
+        if (ws[j].type !== "org.kde.plasma.systemtray") continue;
+        var sid = parseInt(ws[j].readConfig("SystrayContainmentId"), 10);
+        lines.push("systray widget=" + ws[j].id + " containment=" + sid);
+        if (!sid) continue;
+        var s = desktopById(sid);
+        if (!s) continue;
+        var sw = s.widgets();
+        var st = [];
+        for (var k = 0; k < sw.length; k++) st.push(sw[k].type);
+        s.currentConfigGroup = ["General"];
+        lines.push("systray widgets=" + st.join(","));
+        lines.push("extraItems=" + (s.readConfig("extraItems") || ""));
+        lines.push("hiddenItems=" + (s.readConfig("hiddenItems") || ""));
+    }
+}
+print(lines.join("\\n"));
+"""
+    try:
+        completed = subprocess.run(
+            [
+                qdbus,
+                "org.kde.plasmashell",
+                "/PlasmaShell",
+                "org.kde.PlasmaShell.evaluateScript",
+                script,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        return {
+            "returncode": completed.returncode,
+            "stdout": completed.stdout.strip(),
+            "stderr": completed.stderr.strip(),
+        }
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"error": str(exc)}
+
+
 def diagnose(controller: AllyRgbController, settings: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": True,
@@ -223,6 +278,7 @@ def diagnose(controller: AllyRgbController, settings: dict[str, Any]) -> dict[st
         "sysfs": _sysfs_snapshot(),
         "plugin_log": _latest_plugin_log(),
         "journal": _journal_snapshot(),
+        "plasma": _plasma_snapshot(),
         "last_error": controller.last_error,
     }
 
