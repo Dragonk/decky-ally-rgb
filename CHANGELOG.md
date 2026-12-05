@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14
+
+- Fix system-tray registration on Plasma 6: `SystrayContainmentId` is stored in the systemtray applet's `Configuration` group. The installer and `ally-rgb diagnose` now try `Configuration`, `General`, the default group and the applet's global config before giving up.
+- This fixes `systray widget=28 containment=NaN` seen in diagnostics, which was why the installer reported success but never reached the tray containment.
+- No lighting/protocol changes.
+
 ## 0.1.13
 
 - KDE installer now also calls `systray.addWidget("org.deck.allyrgb")` inside the system-tray containment, not only writes `extraItems`. This is for Plasma 6 setups where `extraItems` alone does not instantiate the applet.

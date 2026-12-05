@@ -230,7 +230,19 @@ for (var i = 0; i < panelIds.length; i++) {
     lines.push("panel " + panelIds[i] + ": " + types.join(","));
     for (var j = 0; j < ws.length; j++) {
         if (ws[j].type !== "org.kde.plasma.systemtray") continue;
-        var sid = parseInt(ws[j].readConfig("SystrayContainmentId"), 10);
+        var sid = ws[j].readConfig("SystrayContainmentId");
+        if (!sid || isNaN(parseInt(sid, 10))) {
+            var groups = [["Configuration"], ["General"], []];
+            for (var gi = 0; gi < groups.length; gi++) {
+                ws[j].currentConfigGroup = groups[gi];
+                var candidate = ws[j].readConfig("SystrayContainmentId");
+                if (candidate && !isNaN(parseInt(candidate, 10))) {
+                    sid = candidate;
+                    break;
+                }
+            }
+        }
+        sid = parseInt(sid, 10);
         lines.push("systray widget=" + ws[j].id + " containment=" + sid);
         if (!sid) continue;
         var s = desktopById(sid);
