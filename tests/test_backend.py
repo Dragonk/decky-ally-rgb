@@ -497,9 +497,11 @@ class TestControllerIntegration(unittest.TestCase):
 
             asyncio.run(run_test())
 
-            self.assertEqual(sleep_calls, [2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0])
+            self.assertEqual(
+                sleep_calls, [2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0]
+            )
             init_writes = [w for w in transport.feature_writes if w[1] == RGB_INIT]
-            self.assertEqual(len(init_writes), 7)
+            self.assertEqual(len(init_writes), 9)
 
     def test_settings_watch_reloads_kde_cli_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

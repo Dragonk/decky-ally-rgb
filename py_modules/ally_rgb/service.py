@@ -171,7 +171,7 @@ class AllyRgbService:
         Steam session can still reset the rings after the first apply. Keep
         re-asserting the saved profile for the first minute.
         """
-        for delay in (2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0):
+        for delay in (2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0):
             await asyncio.sleep(delay)
             if not self._running:
                 return
