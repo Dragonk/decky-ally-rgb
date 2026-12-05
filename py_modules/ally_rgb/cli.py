@@ -268,34 +268,77 @@ else {{
         return False
 
 
+def _qdbus_remove_from_panels() -> bool:
+    qdbus = shutil.which("qdbus6") or shutil.which("qdbus")
+    if not qdbus:
+        return False
+    script = """
+var removed = false;
+for (var i = 0; i < panelIds.length; i++) {
+    var p = panelById(panelIds[i]);
+    if (!p) continue;
+    var ws = p.widgets();
+    for (var j = ws.length - 1; j >= 0; j--) {
+        if (ws[j].type === "org.deck.allyrgb") {
+            ws[j].remove();
+            removed = true;
+        }
+    }
+}
+print(removed ? "removed" : "absent");
+"""
+    try:
+        completed = subprocess.run(
+            [
+                qdbus,
+                "org.kde.plasmashell",
+                "/PlasmaShell",
+                "org.kde.PlasmaShell.evaluateScript",
+                script,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        return completed.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def plasma_tray_add() -> dict[str, Any]:
-    path = _plasma_config_path()
-    systray_id = _find_systray_containment(path)
+    config_path = _plasma_config_path()
+    removed_from_panel = _qdbus_remove_from_panels()
+    systray_id = _find_systray_containment(config_path)
     if systray_id is None:
         return {
             "ok": False,
-            "error": f"SystrayContainmentId not found in {path}",
+            "error": f"SystrayContainmentId not found in {config_path}",
+            "removed_from_panel": removed_from_panel,
+            "note": "KPlugin.EnabledByDefault=true lets the system tray auto-add it on restart",
         }
     if _qdbus_add_to_tray(systray_id):
         return {
             "ok": True,
             "method": "qdbus",
             "systray_id": systray_id,
-            "config": path,
+            "config": config_path,
+            "removed_from_panel": removed_from_panel,
         }
-    if _write_tray_extra_items(path, systray_id):
+    if _write_tray_extra_items(config_path, systray_id):
         return {
             "ok": True,
             "method": "config",
             "systray_id": systray_id,
-            "config": path,
+            "config": config_path,
+            "removed_from_panel": removed_from_panel,
             "note": "restart plasmashell to apply",
         }
     return {
         "ok": False,
         "error": "could not write extraItems",
         "systray_id": systray_id,
-        "config": path,
+        "config": config_path,
+        "removed_from_panel": removed_from_panel,
     }
 
 

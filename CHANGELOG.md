@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.16
+
+- **Fix the actual System Tray registration mechanism.** Plasma's system tray (`plasmoidregistry.cpp`) only auto-adds applets that expose `X-Plasma-NotificationAreaCategory` **and** are `KPlugin.EnabledByDefault: true`. Our metadata had the category but not `EnabledByDefault`, so Plasma registered the type (`known=true`) but never enabled it.
+- `metadata.json` now sets `"EnabledByDefault": true` and `"Category": "System Information"`, matching the KDE documented system-tray applet metadata.
+- The installer no longer depends on `SystrayContainmentId` being present in `plasma-org.kde.plasma.desktop-appletsrc`; that key is absent on Plasma 6.8. It still runs `ally-rgb plasma-tray-add` as a fallback to remove any accidental panel widget, but the tray entry itself is created by Plasma on the plasmashell restart.
+- This is the same mechanism the audio applet should use; the missing `EnabledByDefault` is why audio appeared and RGB did not.
+
 ## 0.1.15
 
 - Add `ally-rgb plasma-tray-add`: reads `SystrayContainmentId` directly from `~/.config/plasma-org.kde.plasma.desktop-appletsrc` (Plasma 6.8 does not expose it through `readConfig()`), then adds `org.deck.allyrgb` to that containment's `extraItems` via `qdbus6` and removes it from `hiddenItems`.
