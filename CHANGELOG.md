@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.24
+
+- Replace the custom `QQC2.Popup` with `PlasmaCore.AppletPopup`. The Qt popup was clipped to the panel height; `AppletPopup` is the Plasma-native popup window used by applets and is not clipped to the panel.
+- The panel is opened by setting `controlPopup.visible = true` from the tray icon and from the **Control panel** context action.
+- The popup content is the same `ControlPanel.qml` with a scroll view, fixed 20×32 grid-unit size.
+- No protocol/lighting changes.
+
 ## 0.1.23
 
 - Stop depending on Plasma's system-tray popup entirely. The panel is now a **custom `QQC2.Popup`** opened directly by the tray icon's click and by the **Control panel** context-menu action.
