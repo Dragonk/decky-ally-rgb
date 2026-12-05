@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.21
+
+- Remove the explicit `Layout.preferredHeight`/`minimumHeight` from the full panel so it sizes like the working audio applet (implicit height from content).
+- Add diagnostic `console.log` lines: `AllyRGB compact clicked`, `AllyRGB control panel action`, `AllyRGB fullRepresentation loaded`. They tell us whether the click reaches the applet and whether Plasma instantiates the panel.
+- No protocol/lighting changes.
+
 ## 0.1.20
 
 - Remove the `Member enabled ... overrides` warning by renaming the applet's `enabled` property to `lightingEnabled`; it no longer shadows `PlasmoidItem.enabled`.
