@@ -153,16 +153,26 @@ class AllyRgbService:
         # After a long s2idle the ASUS MCU can take tens of seconds to accept
         # FEATURE reports again, and the kernel driver re-probes late. Use a
         # widening backoff instead of giving up after five seconds.
-        for delay in (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0):
+        for index, delay in enumerate((0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0)):
             await asyncio.sleep(delay)
             if not self._running:
                 return
             async with self._lock:
-                self.controller.reset_connection()
+                self.controller.reset_connection(
+                    preserve_dynamic_lighting=index > 0
+                )
                 self.controller.discover(force=True)
-                ok = self.controller.apply(self.settings, force_reinit=True)
+                ok = self.controller.apply(
+                    self.settings,
+                    force_reinit=True,
+                    preserve_dynamic_lighting=index > 0,
+                )
                 if not ok:
-                    self.logger.warning("RGB recovery attempt failed; will retry")
+                    self.logger.warning(
+                        "RGB recovery attempt %d failed: %s",
+                        index + 1,
+                        self.controller.last_error,
+                    )
 
     async def _startup_recovery(self) -> None:
         """Re-apply after boot once the MCU/Steam session is really ready.
@@ -176,11 +186,18 @@ class AllyRgbService:
             if not self._running:
                 return
             async with self._lock:
-                self.controller.reset_connection()
+                self.controller.reset_connection(preserve_dynamic_lighting=True)
                 self.controller.discover(force=True)
-                ok = self.controller.apply(self.settings, force_reinit=True)
+                ok = self.controller.apply(
+                    self.settings,
+                    force_reinit=True,
+                    preserve_dynamic_lighting=True,
+                )
                 if not ok:
-                    self.logger.warning("Startup RGB apply failed; will retry")
+                    self.logger.warning(
+                        "Startup RGB apply failed: %s",
+                        self.controller.last_error,
+                    )
 
     async def _settings_watch_loop(self) -> None:
         """Reload settings written by the KDE applet/CLI and apply them."""

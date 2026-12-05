@@ -63,7 +63,13 @@ class LinuxHidrawTransport:
         fd = self._fds.get(path)
         if fd is not None:
             return fd
-        fd = os.open(path, os.O_RDWR)
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except PermissionError as exc:
+            raise OSError(
+                f"Permission denied opening {path}; run decky-ally-rgb/install-kde.sh "
+                "to install the udev rule, or run as root"
+            ) from exc
         self._fds[path] = fd
         return fd
 
@@ -145,6 +151,7 @@ class AllyRgbController:
         self._last_sleep_anim: bool | None = None
         self._last_mode: str | None = None
         self._last_apply_ok: bool | None = None
+        self._last_error: str | None = None
 
     def _write_feature(self, path: str, data: bytes) -> None:
         """Write an RGB frame as a FEATURE report (with test-double fallback)."""
@@ -174,9 +181,11 @@ class AllyRgbController:
                 for frame in frames:
                     self._write_feature(self._rgb_dev.path, frame)
                     time.sleep(0.01)
+                self._last_error = None
                 return True
             except OSError as exc:
                 self.logger.warning("Diagnostic HID write failed: %s", exc)
+                self._last_error = str(exc)
                 self.transport.close()
                 self._rgb_dev = None
                 self._dynlight_dev = None
@@ -203,15 +212,26 @@ class AllyRgbController:
                 "dynlight_path": self._dynlight_dev.path if self._dynlight_dev else None,
                 "sysfs_ready": self._sysfs_led_dir is not None,
                 "sysfs_path": self._sysfs_led_dir,
+                "last_error": self._last_error,
             }
 
-    def reset_connection(self) -> None:
-        """Close cached HID descriptors and force full re-initialization."""
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
+
+    def reset_connection(self, preserve_dynamic_lighting: bool = False) -> None:
+        """Close cached HID descriptors and force full re-initialization.
+
+        `preserve_dynamic_lighting` keeps the firmware's "Dynamic Lighting
+        disabled" state so a startup/resume retry does not write to hidraw0
+        again (and does not spam the log with the same INFO line).
+        """
         with self._lock:
             self.transport.close()
             self._rgb_dev = None
             self._dynlight_dev = None
-            self._dynamic_lighting_disabled = False
+            if not preserve_dynamic_lighting:
+                self._dynamic_lighting_disabled = False
             self._last_config_rgb = None
             self._last_mode = None
             self._last_sleep_anim = None
@@ -303,14 +323,20 @@ class AllyRgbController:
         ok_zones = write_sysfs_zones(self._sysfs_led_dir, colors)
         return ok_brightness and ok_zones
 
-    def apply(self, settings: dict[str, Any], force_reinit: bool = False) -> bool:
+    def apply(
+        self,
+        settings: dict[str, Any],
+        force_reinit: bool = False,
+        preserve_dynamic_lighting: bool = False,
+    ) -> bool:
         """Apply settings to HID hardware (and sysfs where supported)."""
         with self._lock:
             if force_reinit:
                 self.transport.close()
                 self._rgb_dev = None
                 self._dynlight_dev = None
-                self._dynamic_lighting_disabled = False
+                if not preserve_dynamic_lighting:
+                    self._dynamic_lighting_disabled = False
                 self._last_config_rgb = None
                 self._last_mode = None
 
@@ -340,6 +366,7 @@ class AllyRgbController:
                     hw_mode, color1, zones, brightness
                 )
                 self._last_apply_ok = ok
+                self._last_error = None if ok else "No HID device and sysfs fallback failed"
                 return ok
 
             # Ensure Windows Dynamic Lighting is disabled first
@@ -388,6 +415,7 @@ class AllyRgbController:
 
                 self._last_mode = hw_mode
                 self._last_apply_ok = True
+                self._last_error = None
                 return True
             except OSError as exc:
                 self.logger.warning(
@@ -395,6 +423,7 @@ class AllyRgbController:
                     self._rgb_dev.path,
                     exc,
                 )
+                self._last_error = str(exc)
                 self.transport.close()
                 self._rgb_dev = None
                 self._dynlight_dev = None

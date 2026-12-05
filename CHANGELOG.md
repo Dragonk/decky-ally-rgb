@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.12
+
+- **KDE applet is now registered in the system tray**, next to Ally DSP, not as a panel widget. The installer removes the accidental `org.deck.allyrgb` panel widget from 0.1.11, writes the plugin into the tray containment's `extraItems`, and restarts plasmashell.
+- **Fix `Permission denied` for the Desktop Mode applet/CLI.** The KDE installer installs `/etc/udev/rules.d/99-rog-ally-rgb.rules` with `MODE="0666"` for `0b05:1b4c` hidraw nodes and immediately chmods existing `/dev/hidraw*`, so `deck` can write without waiting for a reboot. The Decky plugin already ran as root.
+- Open failures now say explicitly that the udev rule is missing and how to fix it, instead of a raw `Errno 13`.
+- `ally-rgb diagnose` now includes user/groups, udev-rule presence/body, per-device `writable`/`mode`/`uid`/`gid`, and `last_error`; `plugin_loader` output is filtered to errors/warnings instead of game-scanner noise.
+- Startup/resume retries no longer re-send "Dynamic Lighting disabled" on every stage. The flag is preserved between retries, so the plugin log has one line per real session/resume instead of six or seven identical ones.
+- No protocol/effect changes: 0.1.11 remains the working lighting behaviour.
+
 ## 0.1.11
 
 - **Fix installer version selection.** GitHub returns releases in creation order, not semver order, so `install.sh`/`install-kde.sh` could pick 0.1.9 even when 0.1.10 existed. Both now sort `rgb-v*` tags with `sort -V` and install the highest version.

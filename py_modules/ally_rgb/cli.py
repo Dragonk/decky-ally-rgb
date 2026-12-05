@@ -8,10 +8,12 @@ versa.
 from __future__ import annotations
 
 import argparse
+import getpass
 import glob
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 from typing import Any
@@ -104,8 +106,9 @@ def _sysfs_snapshot() -> dict[str, str | None]:
 
 def _device_snapshot() -> list[dict[str, Any]]:
     devices = find_hidraw_devices(vids=(ASUS_VID,), pids=ROG_ALLY_PIDS)
-    return [
-        {
+    result: list[dict[str, Any]] = []
+    for dev in devices:
+        entry: dict[str, Any] = {
             "path": dev.path,
             "sysfs": dev.sysfs_name,
             "name": dev.name,
@@ -116,9 +119,28 @@ def _device_snapshot() -> list[dict[str, Any]]:
                 {"id": f"0x{rid:02X}", "type": rtype, "size": size}
                 for rid, rtype, size in dev.reports
             ],
+            "writable": os.access(dev.path, os.W_OK),
         }
-        for dev in devices
-    ]
+        try:
+            st = os.stat(dev.path)
+            entry["mode"] = oct(stat.S_IMODE(st.st_mode))
+            entry["uid"] = st.st_uid
+            entry["gid"] = st.st_gid
+        except OSError:
+            entry["mode"] = None
+        result.append(entry)
+    return result
+
+
+def _access_snapshot() -> dict[str, Any]:
+    rule = "/etc/udev/rules.d/99-rog-ally-rgb.rules"
+    return {
+        "user": getpass.getuser(),
+        "groups": sorted(os.getgroups()),
+        "udev_rule": rule,
+        "udev_rule_present": os.path.isfile(rule),
+        "udev_rule_body": _read_text(rule),
+    }
 
 
 def _tail_lines(path: str, count: int = 160) -> list[str]:
@@ -152,9 +174,16 @@ def _journal_snapshot() -> dict[str, list[str]]:
             for line in kernel
             if any(
                 needle in line.lower()
-                for needle in ("usb 1-4", "asus_rog", "hidraw", "reset")
+                for needle in (
+                    "usb 1-4",
+                    "asus_rog",
+                    "hidraw",
+                    "reset",
+                    "error",
+                    "fail",
+                )
             )
-        ][-80:]
+        ][-100:]
     except (OSError, subprocess.SubprocessError):
         pass
     try:
@@ -164,7 +193,21 @@ def _journal_snapshot() -> dict[str, list[str]]:
             text=True,
             timeout=8,
         ).stdout.splitlines()
-        result["plugin_loader"] = loader[-80:]
+        result["plugin_loader"] = [
+            line
+            for line in loader
+            if any(
+                needle in line.lower()
+                for needle in (
+                    "error",
+                    "warning",
+                    "traceback",
+                    "exception",
+                    "failed",
+                    "decky ally rgb",
+                )
+            )
+        ][-100:]
     except (OSError, subprocess.SubprocessError):
         pass
     return result
@@ -175,10 +218,12 @@ def diagnose(controller: AllyRgbController, settings: dict[str, Any]) -> dict[st
         "ok": True,
         "settings": settings,
         "hardware": controller.discover(force=True),
+        "access": _access_snapshot(),
         "devices": _device_snapshot(),
         "sysfs": _sysfs_snapshot(),
         "plugin_log": _latest_plugin_log(),
         "journal": _journal_snapshot(),
+        "last_error": controller.last_error,
     }
 
 
@@ -195,6 +240,7 @@ def _state(controller: AllyRgbController, settings: dict[str, Any]) -> dict[str,
             "status": bat.status,
             "present": bat.present,
         },
+        "last_error": controller.last_error,
     }
 
 
@@ -378,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
                     "ok": ok,
                     "debug": args.kind,
                     "hardware": controller.discover(force=False),
+                    "last_error": controller.last_error,
                 }
         elif args.command == "apply":
             result = _apply_and_report(store, controller, settings)

@@ -571,6 +571,22 @@ class TestControllerIntegration(unittest.TestCase):
             self.assertEqual(svc.settings["brightness"], 55)
             self.assertTrue(transport.feature_writes)
 
+    def test_reset_connection_can_preserve_dynamic_lighting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transport = MockTransport()
+            ctrl = AllyRgbController(
+                transport=transport,
+                sysfs_hidraw_dir=str(root / "hidraw"),
+                dev_dir=str(root / "dev"),
+                sysfs_leds_dir=str(root / "leds"),
+            )
+            ctrl._dynamic_lighting_disabled = True
+            ctrl.reset_connection(preserve_dynamic_lighting=True)
+            self.assertTrue(ctrl._dynamic_lighting_disabled)
+            ctrl.reset_connection()
+            self.assertFalse(ctrl._dynamic_lighting_disabled)
+
     def test_service_multistage_resume_recovery(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -613,7 +629,7 @@ class TestControllerIntegration(unittest.TestCase):
 
             self.assertEqual(sleep_calls, [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0])
             dyn_writes = [w for w in transport.writes if w[1] == DYNAMIC_LIGHTING_DISABLE]
-            self.assertEqual(len(dyn_writes), 7)
+            self.assertEqual(len(dyn_writes), 1)
             init_writes = [w for w in transport.feature_writes if w[1] == RGB_INIT]
             self.assertEqual(len(init_writes), 7)
 
