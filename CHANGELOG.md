@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8
+
+- **Fix lights not coming back after a full reboot.** The Decky backend starts before the EC/`asus_rog_ally`/Steam session is ready. It now re-applies the saved profile at `+2, 5, 10, 20, 30, 45, 60 s` after startup, so a late firmware/kernel reset cannot leave the rings dark.
+- **KDE Plasma applet (`org.deck.allyrgb`) and `ally-rgb` CLI.** Desktop Mode can now change mode, brightness, colours, speed, direction, zones and sleep/boot/charging animations without opening Decky. Both use the same `settings.json`; the Decky service watches that file and re-applies external changes within ~2 s.
+- Install the applet with `decky-ally-rgb/install-kde.sh`; it installs `~/.local/bin/ally-rgb`, the shared Python package and the Plasma 6 widget.
+- The plugin still never writes `brightness`/`multi_intensity` while HID is available (0.1.7 behaviour preserved).
+
 ## 0.1.7
 
 - **Do not write `brightness`/`multi_intensity` at all while the HID device is available.** Those writes set `led_rgb_data.initialized` in `asus_rog_ally`, which then restores a static colour (observed as `255 255 255 255` / brightness 76 = pure blue) and overrides the Aura animation. The plugin now sends only HID FEATURE frames; sysfs is used only as a fallback when `/dev/hidraw*` is absent.

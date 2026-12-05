@@ -462,6 +462,97 @@ class TestControllerIntegration(unittest.TestCase):
             (h2 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
             self.assertEqual(ctrl.needs_reinit(settings), "hidraw-changed")
 
+    def test_service_startup_recovery_reapplies_for_one_minute(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sysfs_hidraw = root / "hidraw"
+            dev_dir = root / "dev"
+            settings_dir = root / "settings"
+            dev_dir.mkdir(parents=True)
+
+            h3 = sysfs_hidraw / "hidraw3" / "device"
+            h3.mkdir(parents=True)
+            (h3 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h3 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
+
+            transport = MockTransport()
+            ctrl = AllyRgbController(
+                transport=transport,
+                sysfs_hidraw_dir=str(sysfs_hidraw),
+                dev_dir=str(dev_dir),
+                sysfs_leds_dir=str(root / "leds"),
+            )
+            svc = AllyRgbService(settings_dir=str(settings_dir), home=tmp, controller=ctrl)
+            svc.settings = normalize_settings({"mode": "color_cycle", "brightness": 30})
+            svc._running = True
+
+            sleep_calls: list[float] = []
+
+            async def fake_sleep(delay: float) -> None:
+                sleep_calls.append(delay)
+
+            async def run_test() -> None:
+                with patch("ally_rgb.service.asyncio.sleep", side_effect=fake_sleep):
+                    await svc._startup_recovery()
+
+            asyncio.run(run_test())
+
+            self.assertEqual(sleep_calls, [2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0])
+            init_writes = [w for w in transport.feature_writes if w[1] == RGB_INIT]
+            self.assertEqual(len(init_writes), 7)
+
+    def test_settings_watch_reloads_kde_cli_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sysfs_hidraw = root / "hidraw"
+            dev_dir = root / "dev"
+            settings_dir = root / "settings"
+            settings_dir.mkdir()
+            dev_dir.mkdir(parents=True)
+            (settings_dir / "settings.json").write_text(
+                '{"mode": "solid", "brightness": 80}\n'
+            )
+
+            h3 = sysfs_hidraw / "hidraw3" / "device"
+            h3.mkdir(parents=True)
+            (h3 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h3 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
+
+            transport = MockTransport()
+            ctrl = AllyRgbController(
+                transport=transport,
+                sysfs_hidraw_dir=str(sysfs_hidraw),
+                dev_dir=str(dev_dir),
+                sysfs_leds_dir=str(root / "leds"),
+            )
+            svc = AllyRgbService(settings_dir=str(settings_dir), home=tmp, controller=ctrl)
+            svc._running = True
+            svc._settings_mtime = svc._settings_file_mtime()
+
+            calls = 0
+
+            async def fake_sleep(delay: float) -> None:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    (settings_dir / "settings.json").write_text(
+                        '{"mode": "rainbow", "brightness": 55}\n'
+                    )
+                    return
+                raise asyncio.CancelledError
+
+            async def run_test() -> None:
+                with patch("ally_rgb.service.asyncio.sleep", side_effect=fake_sleep):
+                    try:
+                        await svc._settings_watch_loop()
+                    except asyncio.CancelledError:
+                        pass
+
+            asyncio.run(run_test())
+            self.assertEqual(svc.settings["mode"], "rainbow")
+            self.assertEqual(svc.settings["brightness"], 55)
+            self.assertTrue(transport.feature_writes)
+
     def test_service_multistage_resume_recovery(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

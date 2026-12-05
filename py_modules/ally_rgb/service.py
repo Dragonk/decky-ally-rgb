@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 import time
 from typing import Any
@@ -35,22 +36,38 @@ class AllyRgbService:
         self._running = False
         self._tasks: list[asyncio.Task[Any]] = []
         self._resume_task: asyncio.Task[Any] | None = None
+        self._startup_task: asyncio.Task[Any] | None = None
         self._dbus_proc: asyncio.subprocess.Process | None = None
         self._last_battery_signature: tuple[str, tuple[int, int, int], tuple[int, int, int]] | None = None
         self._last_resume_mono: float = 0.0
+        self._settings_mtime: float = 0.0
+
+    def _settings_file_mtime(self) -> float:
+        try:
+            return os.path.getmtime(self.store.path)
+        except OSError:
+            return 0.0
 
     async def start(self) -> None:
         """Apply initial settings and start background monitors."""
         self._running = True
         async with self._lock:
-            self.controller.discover(force=True)
-            self.controller.apply(self.settings, force_reinit=True)
+            try:
+                self.controller.discover(force=True)
+                self.controller.apply(self.settings, force_reinit=True)
+            except Exception as exc:  # never let an early boot race kill the plugin
+                self.logger.warning("Initial RGB apply failed: %s", exc)
+            self._settings_mtime = self._settings_file_mtime()
 
+        self._startup_task = asyncio.create_task(
+            self._startup_recovery(), name="ally_rgb_startup_recovery"
+        )
         self._tasks = [
             asyncio.create_task(self._suspend_watch_loop(), name="ally_rgb_suspend_watch"),
             asyncio.create_task(self._verify_watch_loop(), name="ally_rgb_verify_watch"),
             asyncio.create_task(self._battery_watch_loop(), name="ally_rgb_battery_watch"),
             asyncio.create_task(self._dbus_sleep_listener(), name="ally_rgb_dbus_sleep"),
+            asyncio.create_task(self._settings_watch_loop(), name="ally_rgb_settings_watch"),
         ]
 
     async def stop(self) -> None:
@@ -61,10 +78,14 @@ class AllyRgbService:
                 self._dbus_proc.terminate()
             except ProcessLookupError:
                 pass
-        if self._resume_task and not self._resume_task.done():
-            self._resume_task.cancel()
-            await asyncio.gather(self._resume_task, return_exceptions=True)
+        for task in (self._resume_task, self._startup_task):
+            if task and not task.done():
+                task.cancel()
+        pending = [t for t in (self._resume_task, self._startup_task) if t]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         self._resume_task = None
+        self._startup_task = None
         for task in self._tasks:
             task.cancel()
         if self._tasks:
@@ -94,6 +115,7 @@ class AllyRgbService:
             if isinstance(patch, dict):
                 merged.update(patch)
             self.settings = self.store.save(normalize_settings(merged))
+            self._settings_mtime = self._settings_file_mtime()
             self._last_battery_signature = None
             ok = self.controller.apply(self.settings, force_reinit=False)
             hw = self.controller.discover(force=False)
@@ -141,6 +163,46 @@ class AllyRgbService:
                 ok = self.controller.apply(self.settings, force_reinit=True)
                 if not ok:
                     self.logger.warning("RGB recovery attempt failed; will retry")
+
+    async def _startup_recovery(self) -> None:
+        """Re-apply after boot once the MCU/Steam session is really ready.
+
+        The Decky backend starts very early; the EC, `asus_rog_ally` and the
+        Steam session can still reset the rings after the first apply. Keep
+        re-asserting the saved profile for the first minute.
+        """
+        for delay in (2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0):
+            await asyncio.sleep(delay)
+            if not self._running:
+                return
+            async with self._lock:
+                self.controller.reset_connection()
+                self.controller.discover(force=True)
+                ok = self.controller.apply(self.settings, force_reinit=True)
+                if not ok:
+                    self.logger.warning("Startup RGB apply failed; will retry")
+
+    async def _settings_watch_loop(self) -> None:
+        """Reload settings written by the KDE applet/CLI and apply them."""
+        while self._running:
+            await asyncio.sleep(2.0)
+            if not self._running:
+                break
+            mtime = self._settings_file_mtime()
+            if mtime == self._settings_mtime:
+                continue
+            async with self._lock:
+                mtime = self._settings_file_mtime()
+                if mtime == self._settings_mtime:
+                    continue
+                loaded = self.store.load()
+                self._settings_mtime = mtime
+                if loaded == self.settings:
+                    continue
+                self.logger.info("Settings changed externally; reloading RGB profile")
+                self.settings = loaded
+                self._last_battery_signature = None
+                self.controller.apply(self.settings, force_reinit=False)
 
     async def _suspend_watch_loop(self) -> None:
         """Detect system resume via wall-clock vs monotonic drift."""
