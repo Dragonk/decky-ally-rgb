@@ -14,10 +14,16 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "py_modules"))
 
 from ally_rgb.battery import battery_effect_for_state, battery_gradient_color
-from ally_rgb.controller import AllyRgbController
+from ally_rgb.controller import (
+    AllyRgbController,
+    LinuxHidrawTransport,
+    _hid_iocsfeature,
+)
 from ally_rgb.hid_descriptor import find_ally_hid_paths, parse_top_level_collections
 from ally_rgb.protocol import (
     DYNAMIC_LIGHTING_DISABLE,
+    REPORT_ID_LED,
+    REPORT_ID_XPAD,
     REPORT_SIZE,
     RGB_APPLY,
     RGB_AURA_ON,
@@ -28,20 +34,26 @@ from ally_rgb.protocol import (
     build_config_rgb,
     build_mode_command,
     build_sequence_for_state,
+    build_xpad_set_leds,
     percent_to_hid_level,
     scale_rgb,
 )
 from ally_rgb.service import AllyRgbService
 from ally_rgb.settings import DEFAULT_SETTINGS, SettingsStore, normalize_settings
+from ally_rgb.sysfs import write_sysfs_zones
 
 
 class MockTransport:
     def __init__(self) -> None:
         self.writes: list[tuple[str, bytes]] = []
+        self.feature_writes: list[tuple[str, bytes]] = []
         self.closed = False
 
     def write(self, path: str, data: bytes) -> None:
         self.writes.append((path, data))
+
+    def write_feature(self, path: str, data: bytes) -> None:
+        self.feature_writes.append((path, data))
 
     def close(self) -> None:
         self.closed = True
@@ -107,13 +119,21 @@ class TestHidDescriptor(unittest.TestCase):
             (h0 / "uevent").write_text("HID_ID=0003:00001234:00005678\nHID_NAME=Other\n")
             (h0 / "report_descriptor").write_bytes(_make_vendor_descriptor(0x0001, 0x0006))
 
-            # hidraw3: ASUS RGB (0xFF31:0x0080)
+            # hidraw3: legacy ASUS RGB collection (0xFF31:0x0080)
             h3 = sysfs_hidraw / "hidraw3" / "device"
             h3.mkdir(parents=True)
             (h3 / "uevent").write_text(
                 "HID_ID=0003:00000B05:00001B4C\nHID_NAME=ASUSTeK Computer Inc. N-KEY Device\n"
             )
             (h3 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0080))
+
+            # hidraw4: ASUS LED collection (0xFF31:0x0079) must win
+            h4 = sysfs_hidraw / "hidraw4" / "device"
+            h4.mkdir(parents=True)
+            (h4 / "uevent").write_text(
+                "HID_ID=0003:00000B05:00001B4C\nHID_NAME=ASUSTeK Computer Inc. N-KEY Device\n"
+            )
+            (h4 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0079))
 
             # hidraw5: ASUS Dynamic Lighting (0x0059:0x0001)
             h5 = sysfs_hidraw / "hidraw5" / "device"
@@ -127,8 +147,58 @@ class TestHidDescriptor(unittest.TestCase):
             self.assertIsNotNone(rgb)
             self.assertIsNotNone(dyn)
             assert rgb is not None and dyn is not None
-            self.assertEqual(rgb.path, str(dev_dir / "hidraw3"))
+            self.assertEqual(rgb.path, str(dev_dir / "hidraw4"))
             self.assertEqual(dyn.path, str(dev_dir / "hidraw5"))
+
+
+class TestTransportAndSysfs(unittest.TestCase):
+    def test_linux_transport_sends_feature_ioctl(self) -> None:
+        payload = bytes([0x5D, 0xB4, 0, 0, 0])
+        with (
+            patch("ally_rgb.controller.os.open", return_value=42),
+            patch("ally_rgb.controller.os.close"),
+            patch("ally_rgb.controller.fcntl.ioctl") as ioctl,
+        ):
+            transport = LinuxHidrawTransport()
+            transport.write_feature("/dev/hidraw4", payload)
+        ioctl.assert_called_once()
+        fd, request, buffer, mutate = ioctl.call_args.args
+        self.assertEqual(fd, 42)
+        self.assertEqual(request, _hid_iocsfeature(len(payload)))
+        self.assertEqual(bytes(buffer), payload)
+        self.assertTrue(mutate)
+
+    def test_sysfs_four_token_layout_uses_decimal_packed_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            led = Path(tmp)
+            (led / "multi_index").write_text("rgb rgb rgb rgb\n")
+            (led / "multi_intensity").write_text("0 0 0 0\n")
+            self.assertTrue(
+                write_sysfs_zones(
+                    str(led),
+                    [(255, 0, 0), (0, 255, 0), (0, 0, 255), (1, 2, 3)],
+                )
+            )
+            self.assertEqual(
+                (led / "multi_intensity").read_text().strip(),
+                "16711680 65280 255 66051",
+            )
+
+    def test_sysfs_twelve_token_layout_uses_plain_channels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            led = Path(tmp)
+            (led / "multi_index").write_text("red green blue red green blue red green blue red green blue\n")
+            (led / "multi_intensity").write_text("0 " * 11 + "0\n")
+            self.assertTrue(
+                write_sysfs_zones(
+                    str(led),
+                    [(255, 0, 0), (0, 255, 0), (0, 0, 255), (1, 2, 3)],
+                )
+            )
+            self.assertEqual(
+                (led / "multi_intensity").read_text().strip(),
+                "255 0 0 0 255 0 0 0 255 1 2 3",
+            )
 
 
 class TestProtocol(unittest.TestCase):
@@ -144,19 +214,23 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(percent_to_hid_level(20), 1)
         self.assertEqual(percent_to_hid_level(50), 2)
         self.assertEqual(percent_to_hid_level(100), 3)
-        self.assertEqual(build_brightness(3)[:5], bytes([0x5A, 0xBA, 0xC5, 0xC4, 0x03]))
+        self.assertEqual(
+            build_brightness(3)[:5], bytes([REPORT_ID_LED, 0xBA, 0xC5, 0xC4, 0x03])
+        )
 
     def test_mode_commands(self) -> None:
         solid = build_mode_command("all", "solid", 10, 20, 30)
         self.assertEqual(len(solid), REPORT_SIZE)
-        self.assertEqual(solid[:8], bytes([0x5A, 0xB3, 0x00, 0x00, 10, 20, 30, 0x00]))
+        self.assertEqual(
+            solid[:8], bytes([REPORT_ID_LED, 0xB3, 0x00, 0x00, 10, 20, 30, 0x00])
+        )
 
         breathing = build_mode_command(
             "all", "breathing", 255, 0, 0, r2=0, g2=0, b2=255, speed="high"
         )
         self.assertEqual(
             breathing[:13],
-            bytes([0x5A, 0xB3, 0x00, 0x01, 255, 0, 0, 0xF5, 0x00, 0x00, 0, 0, 255]),
+            bytes([REPORT_ID_LED, 0xB3, 0x00, 0x01, 255, 0, 0, 0xF5, 0x00, 0x00, 0, 0, 255]),
         )
 
         rainbow_left = build_mode_command(
@@ -164,13 +238,42 @@ class TestProtocol(unittest.TestCase):
         )
         self.assertEqual(
             rainbow_left[:9],
-            bytes([0x5A, 0xB3, 0x00, 0x03, 0, 0, 0, 0xE1, 0x01]),
+            bytes([REPORT_ID_LED, 0xB3, 0x00, 0x03, 0, 0, 0, 0xE1, 0x01]),
         )
 
         strobing = build_mode_command("left_right", "strobing", 100, 150, 200, speed="medium")
         self.assertEqual(
             strobing[:8],
-            bytes([0x5A, 0xB3, 0x02, 0x0A, 100, 150, 200, 0xEB]),
+            bytes([REPORT_ID_LED, 0xB3, 0x02, 0x0A, 100, 150, 200, 0xEB]),
+        )
+
+    def test_xpad_set_leds_is_kernel_frame(self) -> None:
+        frame = build_xpad_set_leds(
+            [(255, 0, 0), (0, 255, 0), (0, 0, 255), (1, 2, 3)]
+        )
+        self.assertEqual(len(frame), REPORT_SIZE)
+        self.assertEqual(
+            frame[:16],
+            bytes(
+                [
+                    REPORT_ID_XPAD,
+                    0xD1,
+                    0x08,
+                    0x0C,
+                    255,
+                    0,
+                    0,
+                    0,
+                    255,
+                    0,
+                    0,
+                    0,
+                    255,
+                    1,
+                    2,
+                    3,
+                ]
+            ),
         )
 
     def test_sequence_zones_and_scaling(self) -> None:
@@ -187,12 +290,16 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(seq[1], RGB_AURA_ON)
         self.assertEqual(seq[2], RGB_INIT)
         self.assertEqual(seq[3], build_brightness(3))
-        self.assertEqual(seq[4][:7], bytes([0x5A, 0xB3, 0x01, 0x00, 100, 0, 0]))
-        self.assertEqual(seq[5][:7], bytes([0x5A, 0xB3, 0x02, 0x00, 0, 100, 0]))
-        self.assertEqual(seq[6][:7], bytes([0x5A, 0xB3, 0x03, 0x00, 0, 0, 100]))
-        self.assertEqual(seq[7][:7], bytes([0x5A, 0xB3, 0x04, 0x00, 100, 100, 0]))
-        self.assertEqual(seq[8], RGB_SET)
-        self.assertEqual(seq[9], RGB_APPLY)
+        self.assertEqual(
+            seq[4],
+            build_xpad_set_leds([(100, 0, 0), (0, 100, 0), (0, 0, 100), (100, 100, 0)]),
+        )
+        self.assertEqual(seq[5][:7], bytes([REPORT_ID_LED, 0xB3, 0x01, 0x00, 100, 0, 0]))
+        self.assertEqual(seq[6][:7], bytes([REPORT_ID_LED, 0xB3, 0x02, 0x00, 0, 100, 0]))
+        self.assertEqual(seq[7][:7], bytes([REPORT_ID_LED, 0xB3, 0x03, 0x00, 0, 0, 100]))
+        self.assertEqual(seq[8][:7], bytes([REPORT_ID_LED, 0xB3, 0x04, 0x00, 100, 100, 0]))
+        self.assertEqual(seq[9], RGB_SET)
+        self.assertEqual(seq[10], RGB_APPLY)
 
 
 class TestBatteryAndSettings(unittest.TestCase):
@@ -290,11 +397,26 @@ class TestControllerIntegration(unittest.TestCase):
             ok = ctrl.apply(settings, force_reinit=True)
             self.assertTrue(ok)
             self.assertEqual((leds_dir / "sleep_animation").read_text(), "1")
-            self.assertEqual(transport.writes[0], (str(dev_dir / "hidraw5"), DYNAMIC_LIGHTING_DISABLE))
-            self.assertEqual(transport.writes[1], (str(dev_dir / "hidraw3"), build_config_rgb(True, False)))
-            self.assertEqual(transport.writes[2], (str(dev_dir / "hidraw3"), RGB_AURA_RESET))
-            self.assertEqual(transport.writes[3], (str(dev_dir / "hidraw3"), RGB_AURA_ON))
-            self.assertEqual(transport.writes[4], (str(dev_dir / "hidraw3"), RGB_INIT))
+            # Kernel restore state is armed: full brightness + representative
+            # colours written as decimal packed 24-bit values.
+            self.assertEqual((leds_dir / "brightness").read_text().strip(), "255")
+            self.assertEqual(
+                (leds_dir / "multi_intensity").read_text().strip(),
+                "16728064 16728064 16728064 16728064",
+            )
+            self.assertEqual(
+                transport.writes[0],
+                (str(dev_dir / "hidraw5"), DYNAMIC_LIGHTING_DISABLE),
+            )
+            self.assertEqual(
+                transport.feature_writes[0],
+                (str(dev_dir / "hidraw3"), build_config_rgb(True, True)),
+            )
+            self.assertEqual(transport.feature_writes[1], (str(dev_dir / "hidraw3"), RGB_AURA_RESET))
+            self.assertEqual(transport.feature_writes[2], (str(dev_dir / "hidraw3"), RGB_AURA_ON))
+            self.assertEqual(transport.feature_writes[3], (str(dev_dir / "hidraw3"), RGB_INIT))
+            # LED traffic must never go through the OUTPUT path.
+            self.assertNotIn(str(dev_dir / "hidraw3"), [p for p, _ in transport.writes])
 
     def test_needs_reinit_detects_sysfs_and_hidraw_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -307,6 +429,8 @@ class TestControllerIntegration(unittest.TestCase):
 
             (leds_dir / "sleep_animation").write_text("0\n")
             (leds_dir / "brightness").write_text("128\n")
+            (leds_dir / "multi_index").write_text("rgb rgb rgb rgb\n")
+            (leds_dir / "multi_intensity").write_text("0 0 0 0\n")
 
             h3 = sysfs_hidraw / "hidraw3" / "device"
             h3.mkdir(parents=True)
@@ -323,13 +447,26 @@ class TestControllerIntegration(unittest.TestCase):
             settings = normalize_settings({"mode": "color_cycle", "brightness": 80, "sleep_animation": False})
             self.assertTrue(ctrl.apply(settings, force_reinit=True))
             self.assertIsNone(ctrl.needs_reinit(settings))
-            # sysfs brightness must remain untouched when HID is active
-            self.assertEqual((leds_dir / "brightness").read_text().strip(), "128")
+            # The plugin now arms the kernel LED class for suspend/resume.
+            self.assertEqual((leds_dir / "brightness").read_text().strip(), "204")
+            self.assertEqual(
+                (leds_dir / "multi_intensity").read_text().strip(),
+                "44799 44799 44799 44799",
+            )
 
             # Simulate sleep_animation drift
             (leds_dir / "sleep_animation").write_text("1\n")
             self.assertEqual(ctrl.needs_reinit(settings), "sysfs-sleep-anim-drift")
             (leds_dir / "sleep_animation").write_text("0\n")
+
+            # Simulate the driver resetting the LED class on resume
+            (leds_dir / "brightness").write_text("128\n")
+            self.assertEqual(ctrl.needs_reinit(settings), "sysfs-brightness-drift")
+            (leds_dir / "brightness").write_text("204\n")
+
+            (leds_dir / "multi_intensity").write_text("0 0 0 0\n")
+            self.assertEqual(ctrl.needs_reinit(settings), "sysfs-intensity-drift")
+            (leds_dir / "multi_intensity").write_text("44799 44799 44799 44799\n")
 
             # Simulate USB re-enumeration moving hidraw3 -> hidraw2
             h2 = sysfs_hidraw / "hidraw2" / "device"
@@ -378,11 +515,11 @@ class TestControllerIntegration(unittest.TestCase):
 
             asyncio.run(run_test())
 
-            self.assertEqual(sleep_calls, [0.5, 1.5, 3.0])
+            self.assertEqual(sleep_calls, [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0])
             dyn_writes = [w for w in transport.writes if w[1] == DYNAMIC_LIGHTING_DISABLE]
-            self.assertEqual(len(dyn_writes), 3)
-            init_writes = [w for w in transport.writes if w[1] == RGB_INIT]
-            self.assertEqual(len(init_writes), 3)
+            self.assertEqual(len(dyn_writes), 7)
+            init_writes = [w for w in transport.feature_writes if w[1] == RGB_INIT]
+            self.assertEqual(len(init_writes), 7)
 
 
 if __name__ == "__main__":

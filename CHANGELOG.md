@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.5
+
+- **Fix silent RGB writes after resume on CachyOS/`asus_rog_ally`:** RGB frames are now sent as numbered **FEATURE** reports through `HIDIOCSFEATURE`, not as interrupt-OUT `os.write()` reports. Report `0x5A` has no OUTPUT report in the Ally descriptor, so the MCU silently ignored every write even though `write()` returned success.
+- **Use the correct HID pages:** Aura effects and brightness go to report `0x5D` (collection `0xFF31:0x0079`); xpad power/set_leds commands stay on `0x5A`. Device discovery now prefers `0x0079` and keeps `0x0080` as a legacy fallback.
+- Send the kernel-proven static `set_leds` frame (`0x5A 0xD1 0x08 0x0C` + four RGB zones) as a visible base before staging an Aura effect, so a rejected effect cannot leave the rings black.
+- Arm the kernel LED class before each apply (`brightness` + `multi_intensity`), setting `asus_rog_ally`'s `led_rgb_data.initialized` so the driver restores a visible colour on resume.
+- Fix the 4-token `multi_intensity` layout: write decimal packed 24-bit values (`0xFF0000` → `16711680`). The kernel rejects the old hexadecimal payload with `EINVAL`.
+- Widen resume recovery to a `0.5, 1, 2, 5, 10, 20, 30 s` backoff and log failed attempts.
+- Drift detection now also compares `brightness` and `multi_intensity`, and HID write failures fall back to sysfs instead of reporting success.
+- Add unit tests for FEATURE transport, report IDs, xpad set_leds, sysfs layouts, drift detection and the new resume schedule.
+
 ## 0.1.4
 
 - Send ASUS Aura reset/unstick (`0x5A 0xC0 0x00 0x01`) and Aura on (`0x5A 0xBC`) before `RGB_INIT` whenever initializing or resuming from sleep — verified on ROG Xbox Ally X (RC73XA) to wake LEDs after overnight suspend.

@@ -128,16 +128,19 @@ class AllyRgbService:
 
     async def _handle_resume(self, source: str) -> None:
         self.logger.info("System resume detected (%s); scheduling multi-stage RGB recovery", source)
-        # Re-apply at +0.5s, +2.0s, and +5.0s after wakeup because USB 0B05:1B4C,
-        # asus_rog_ally sysfs, and InputPlumber often re-initialize with a delay.
-        for delay in (0.5, 1.5, 3.0):
+        # After a long s2idle the ASUS MCU can take tens of seconds to accept
+        # FEATURE reports again, and the kernel driver re-probes late. Use a
+        # widening backoff instead of giving up after five seconds.
+        for delay in (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0):
             await asyncio.sleep(delay)
             if not self._running:
                 return
             async with self._lock:
                 self.controller.reset_connection()
                 self.controller.discover(force=True)
-                self.controller.apply(self.settings, force_reinit=True)
+                ok = self.controller.apply(self.settings, force_reinit=True)
+                if not ok:
+                    self.logger.warning("RGB recovery attempt failed; will retry")
 
     async def _suspend_watch_loop(self) -> None:
         """Detect system suspend/resume via wall-clock vs monotonic drift."""

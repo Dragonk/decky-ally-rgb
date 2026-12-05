@@ -15,9 +15,12 @@ from dataclasses import dataclass
 ASUS_VID = 0x0B05
 ROG_ALLY_PIDS = (0x1B4C, 0x1ABE)
 
-# HID Usage Page / Usage pairs used by ROG Ally / Xbox Ally X
+# HID Usage Page / Usage pairs used by ROG Ally / Xbox Ally X.
+# The LED/effect collection is 0xFF31:0x0079 (report ID 0x5D). Older builds
+# selected 0xFF31:0x0080, which is the animation collection served by 0x5E.
 RGB_USAGE_PAGE = 0xFF31
-RGB_USAGE = 0x0080
+RGB_USAGE = 0x0079
+RGB_USAGE_LEGACY = 0x0080
 
 DYNLIGHT_USAGE_PAGE = 0x0059
 DYNLIGHT_USAGE = 0x0001
@@ -190,4 +193,10 @@ def find_ally_hid_paths(
             rgb_dev = dev
         if dynlight_dev is None and dev.has_collection(DYNLIGHT_USAGE_PAGE, DYNLIGHT_USAGE):
             dynlight_dev = dev
+    # Compatibility with older descriptors that only advertised 0x0080.
+    if rgb_dev is None:
+        for dev in devices:
+            if dev.has_collection(RGB_USAGE_PAGE, RGB_USAGE_LEGACY):
+                rgb_dev = dev
+                break
     return rgb_dev, dynlight_dev

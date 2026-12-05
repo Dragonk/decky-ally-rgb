@@ -5,7 +5,17 @@ from __future__ import annotations
 from typing import Iterable
 
 REPORT_SIZE = 64
-FEATURE_KBD_DRIVER = 0x5A
+
+# The Ally exposes two vendor feature-report pages on the same interface:
+# * 0x5D is the LED/effect page (collection 0xFF31:0x0079). The kernel driver
+#   and asusctl use it for brightness (0xBA) and Aura effects (0xB3/0xB4/0xB5).
+# * 0x5A is the gamepad/xpad page (collection 0xFF31:0x0080). The kernel uses
+#   it for set_leds (0xD1 0x08), LED power states (0xD1 0x09) and MCU init.
+# The previous code sent every command to 0x5A as an OUTPUT report, but 0x5A
+# has no OUTPUT report in the descriptor, so the MCU silently ignored them.
+REPORT_ID_LED = 0x5D
+REPORT_ID_XPAD = 0x5A
+FEATURE_KBD_DRIVER = REPORT_ID_LED
 
 ZONES = ("left_left", "left_right", "right_left", "right_right")
 
@@ -81,20 +91,22 @@ def percent_to_hid_level(brightness_pct: int) -> int:
 
 
 # Static protocol frames
-RGB_AURA_RESET: bytes = pad_report([FEATURE_KBD_DRIVER, 0xC0, 0x00, 0x01])
-RGB_AURA_ON: bytes = pad_report([FEATURE_KBD_DRIVER, 0xBC])
+RGB_AURA_RESET: bytes = pad_report([REPORT_ID_XPAD, 0xC0, 0x00, 0x01])
+RGB_AURA_ON: bytes = pad_report([REPORT_ID_XPAD, 0xBC])
 
 RGB_INIT: bytes = pad_report(
     [
-        FEATURE_KBD_DRIVER,
+        REPORT_ID_XPAD,
         0x41, 0x53, 0x55, 0x53, 0x20,  # "ASUS "
         0x54, 0x65, 0x63, 0x68, 0x2E,  # "Tech."
         0x49, 0x6E, 0x63, 0x2E,        # "Inc."
     ]
 )
 
-RGB_APPLY: bytes = pad_report([FEATURE_KBD_DRIVER, 0xB4])
-RGB_SET: bytes = pad_report([FEATURE_KBD_DRIVER, 0xB5])
+# Aura effect staging (0xB3), persist (0xB5) and apply (0xB4) live on the
+# LED page 0x5D. asusctl writes effect -> SET -> APPLY in this order.
+RGB_APPLY: bytes = pad_report([REPORT_ID_LED, 0xB4])
+RGB_SET: bytes = pad_report([REPORT_ID_LED, 0xB5])
 
 # Sent to the 0x0059:0x0001 HID collection on Ally X / Xbox Ally X to stop
 # Windows Dynamic Lighting firmware takeover.
@@ -102,19 +114,36 @@ DYNAMIC_LIGHTING_DISABLE: bytes = bytes([0x06, 0x01])
 
 
 def build_config_rgb(boot: bool = False, charging: bool = False) -> bytes:
-    """Build `[0x5A, 0xD1, 0x09, 0x01, val]` to enable RGB hardware states."""
+    """Build `[0x5A, 0xD1, 0x09, 0x01, val]` to enable RGB hardware states.
+
+    This is the xpad LED-power command used by the `asus_rog_ally` driver.
+    """
     val = 0x02  # Always enabled while awake
     if boot:
         val += 0x09  # Boot / shutdown
     if charging:
         val += 0x04  # Charging while asleep
-    return pad_report([FEATURE_KBD_DRIVER, 0xD1, 0x09, 0x01, val])
+    return pad_report([REPORT_ID_XPAD, 0xD1, 0x09, 0x01, val])
+
+
+def build_xpad_set_leds(zones: list[tuple[int, int, int]]) -> bytes:
+    """Build the kernel `set_leds` command for four independent zones.
+
+    `[0x5A, 0xD1, 0x08, 0x0C, R0, G0, B0, ... R3, G3, B3]` is the exact
+    frame `ally_rgb_do_work()` in `hid-asus-ally` sends, so it provides a
+    dependable static fallback even when an Aura effect is unsupported.
+    """
+    padded = list(zones[:4]) + [(0, 0, 0)] * max(0, 4 - len(zones))
+    data: list[int] = [REPORT_ID_XPAD, 0xD1, 0x08, 0x0C]
+    for r, g, b in padded:
+        data.extend([clamp_byte(r), clamp_byte(g), clamp_byte(b)])
+    return pad_report(data)
 
 
 def build_brightness(level: int) -> bytes:
-    """Build `[0x5A, 0xBA, 0xC5, 0xC4, level]` where `level` is 0..3."""
+    """Build `[0x5D, 0xBA, 0xC5, 0xC4, level]` where `level` is 0..3."""
     clamped = max(0, min(3, int(level)))
-    return pad_report([FEATURE_KBD_DRIVER, 0xBA, 0xC5, 0xC4, clamped])
+    return pad_report([REPORT_ID_LED, 0xBA, 0xC5, 0xC4, clamped])
 
 
 def build_mode_command(
@@ -129,7 +158,7 @@ def build_mode_command(
     speed: str = "medium",
     direction: str = "right",
 ) -> bytes:
-    """Build a 64-byte `[0x5A, 0xB3, ...]` RGB mode/color frame."""
+    """Build a 64-byte `[0x5D, 0xB3, ...]` RGB mode/color frame."""
     c_zone = ZONE_CODES.get(zone, 0x00)
     c_mode = MODE_CODES.get(mode, 0x00)
     c_speed = 0x00 if mode == "solid" else SPEED_CODES.get(speed, 0xEB)
@@ -147,7 +176,7 @@ def build_mode_command(
 
     return pad_report(
         [
-            FEATURE_KBD_DRIVER,
+            REPORT_ID_LED,
             0xB3,
             c_zone,
             c_mode,
@@ -183,6 +212,7 @@ def build_sequence_for_state(
 
     if mode == "disabled" or pct == 0:
         cmds.append(build_brightness(0))
+        cmds.append(build_xpad_set_leds([(0, 0, 0)] * 4))
         cmds.append(build_mode_command("all", "solid", 0, 0, 0))
         cmds.extend([RGB_SET, RGB_APPLY])
         return cmds
@@ -190,6 +220,10 @@ def build_sequence_for_state(
     if mode in ("rainbow", "color_cycle"):
         # Hardware-generated colors: use discrete HID brightness levels (1..3).
         cmds.append(build_brightness(percent_to_hid_level(pct)))
+        # Static base first: if the effect frame is rejected by a particular
+        # MCU firmware, the rings are still lit instead of silently black.
+        base = scale_rgb(color[0], color[1], color[2], pct)
+        cmds.append(build_xpad_set_leds([base] * 4))
         cmds.append(
             build_mode_command(
                 "all",
@@ -204,14 +238,16 @@ def build_sequence_for_state(
     elif mode == "zones":
         cmds.append(build_brightness(3))
         padded_zones = list(zones[:4]) + [(0, 0, 0)] * max(0, 4 - len(zones))
-        for zone_name, (zr, zg, zb) in zip(ZONES, padded_zones):
-            sr, sg, sb = scale_rgb(zr, zg, zb, pct)
+        scaled = [scale_rgb(zr, zg, zb, pct) for zr, zg, zb in padded_zones]
+        cmds.append(build_xpad_set_leds(scaled))
+        for zone_name, (sr, sg, sb) in zip(ZONES, scaled):
             cmds.append(build_mode_command(zone_name, "solid", sr, sg, sb))
     else:
         # solid, breathing, strobing
         cmds.append(build_brightness(3))
         sr, sg, sb = scale_rgb(color[0], color[1], color[2], pct)
         sr2, sg2, sb2 = scale_rgb(color2[0], color2[1], color2[2], pct)
+        cmds.append(build_xpad_set_leds([(sr, sg, sb)] * 4))
         cmds.append(
             build_mode_command(
                 "all",

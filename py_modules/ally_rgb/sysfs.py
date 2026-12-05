@@ -95,8 +95,29 @@ def write_sysfs_brightness(led_dir: str | None, brightness_pct: int) -> bool:
         return False
 
 
+def read_sysfs_multi_intensity_raw(led_dir: str | None) -> str | None:
+    """Read `multi_intensity` as a normalized whitespace-separated string."""
+    if not led_dir:
+        return None
+    path = os.path.join(led_dir, "multi_intensity")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return " ".join(f.read().split())
+    except OSError:
+        return None
+
+
 def write_sysfs_zones(led_dir: str | None, zones: list[tuple[int, int, int]]) -> bool:
-    """Write 4 RGB zone colors to `multi_intensity` if supported by kernel driver."""
+    """Write 4 RGB zone colors to `multi_intensity` if supported by the driver.
+
+    Two layouts exist in the wild:
+    * `multi_index` = 4 x `rgb` (Ally kernel driver): each entry is one packed
+      24-bit value such as ``16711680`` (0xFF0000). Hex is rejected with
+      ``EINVAL`` by the current kernel driver.
+    * `multi_index` = 12 x single channel: values are plain 0..255.
+    """
     if not led_dir or len(zones) != 4:
         return False
     multi_index_path = os.path.join(led_dir, "multi_index")
@@ -106,16 +127,24 @@ def write_sysfs_zones(led_dir: str | None, zones: list[tuple[int, int, int]]) ->
     try:
         with open(multi_index_path, "r", encoding="utf-8") as f:
             tokens = f.read().strip().split()
+        clamped = [
+            (
+                max(0, min(255, int(r))),
+                max(0, min(255, int(g))),
+                max(0, min(255, int(b))),
+            )
+            for r, g, b in zones
+        ]
         if len(tokens) == 12:
-            payload = " ".join(f"{r} {g} {b}" for r, g, b in zones)
+            payload = " ".join(f"{r} {g} {b}" for r, g, b in clamped)
         elif len(tokens) == 4:
-            payload = " ".join(f"0x{r:02x}{g:02x}{b:02x}" for r, g, b in zones)
+            payload = " ".join(f"{(r << 16) | (g << 8) | b}" for r, g, b in clamped)
         else:
             return False
         with open(multi_intensity_path, "w", encoding="utf-8") as f:
             f.write(payload)
         return True
-    except OSError:
+    except (OSError, TypeError, ValueError):
         return False
 
 
