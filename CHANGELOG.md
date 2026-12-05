@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.19
+
+- Fix the KDE popup not opening. The full representation no longer relies on `QtQuick.Dialogs.ColorDialog` (which could fail to load in Plasma's QML environment) and no longer uses a bare `ScrollView` as the popup root.
+- Colour is now inline: tabs **Colour 1 / Colour 2** with R/G/B sliders and a live swatch — no extra QML module, no separate dialog.
+- Full panel is a normal `ColumnLayout` root with a scrollable inner area, so Plasma gets a real preferred size and can open it.
+- Context menu remains short: toggle, Static, Color Cycle, Rainbow, Off, Control panel, Reinitialize.
+- No protocol/lighting changes.
+
 ## 0.1.18
 
 - KDE tray context menu is short again: toggle, Static, Color Cycle, Rainbow, Off, **Control panel**, Reinitialize. The 30-item flat list is gone.
