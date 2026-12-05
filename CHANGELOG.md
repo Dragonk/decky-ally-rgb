@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.22
+
+- The tray icon no longer intercepts mouse clicks with its own `MouseArea`. Plasma's system tray (`AbstractItem`) must receive the click to mark the applet active and open its popup. The compact representation is now a plain `Item` with a `HoverHandler` (visual hover only).
+- This fixes the case where diagnostics showed `AllyRGB compact clicked` and `AllyRGB fullRepresentation loaded`, but no popup appeared: the panel existed, but the tray never switched to it.
+- Context menu and `Control panel` action remain.
+- No protocol/lighting changes.
+
 ## 0.1.21
 
 - Remove the explicit `Layout.preferredHeight`/`minimumHeight` from the full panel so it sizes like the working audio applet (implicit height from content).
