@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.10
+
+- Removed the static `set_leds` base frame from every mode. It was sent before the Aura effect and showed the primary colour (blue in the default profile) for a moment at boot, on resume and on each of the startup recovery retries. All modes now use only the `0x5D` Aura frames, so switching modes no longer flashes blue before the animation starts.
+- Zone mode still uses four Aura static frames (zones 1–4), so it does not fall back to the gamepad `set_leds` page.
+- Startup recovery remains at `+2 … +120 s`; the KDE applet and CLI are unchanged.
+
 ## 0.1.9
 
 - Startup recovery now continues at `+90 s` and `+120 s`, covering slow Steam/EC initialisation after a cold boot.

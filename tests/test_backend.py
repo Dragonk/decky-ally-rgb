@@ -286,16 +286,12 @@ class TestProtocol(unittest.TestCase):
         )
         self.assertEqual(seq[0], RGB_INIT)
         self.assertEqual(seq[1], build_brightness(3))
-        self.assertEqual(
-            seq[2],
-            build_xpad_set_leds([(100, 0, 0), (0, 100, 0), (0, 0, 100), (100, 100, 0)]),
-        )
-        self.assertEqual(seq[3][:7], bytes([REPORT_ID_LED, 0xB3, 0x01, 0x00, 100, 0, 0]))
-        self.assertEqual(seq[4][:7], bytes([REPORT_ID_LED, 0xB3, 0x02, 0x00, 0, 100, 0]))
-        self.assertEqual(seq[5][:7], bytes([REPORT_ID_LED, 0xB3, 0x03, 0x00, 0, 0, 100]))
-        self.assertEqual(seq[6][:7], bytes([REPORT_ID_LED, 0xB3, 0x04, 0x00, 100, 100, 0]))
-        self.assertEqual(seq[7], RGB_SET)
-        self.assertEqual(seq[8], RGB_APPLY)
+        self.assertEqual(seq[2][:7], bytes([REPORT_ID_LED, 0xB3, 0x01, 0x00, 100, 0, 0]))
+        self.assertEqual(seq[3][:7], bytes([REPORT_ID_LED, 0xB3, 0x02, 0x00, 0, 100, 0]))
+        self.assertEqual(seq[4][:7], bytes([REPORT_ID_LED, 0xB3, 0x03, 0x00, 0, 0, 100]))
+        self.assertEqual(seq[5][:7], bytes([REPORT_ID_LED, 0xB3, 0x04, 0x00, 100, 100, 0]))
+        self.assertEqual(seq[6], RGB_SET)
+        self.assertEqual(seq[7], RGB_APPLY)
 
 
 class TestBatteryAndSettings(unittest.TestCase):

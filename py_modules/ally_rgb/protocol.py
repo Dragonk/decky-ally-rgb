@@ -213,7 +213,6 @@ def build_sequence_for_state(
 
     if mode == "disabled" or pct == 0:
         cmds.append(build_brightness(0))
-        cmds.append(build_xpad_set_leds([(0, 0, 0)] * 4))
         cmds.append(build_mode_command("all", "solid", 0, 0, 0))
         cmds.extend([RGB_SET, RGB_APPLY])
         return cmds
@@ -221,10 +220,6 @@ def build_sequence_for_state(
     if mode in ("rainbow", "color_cycle"):
         # Hardware-generated colors: use discrete HID brightness levels (1..3).
         cmds.append(build_brightness(percent_to_hid_level(pct)))
-        # Static base first: if the effect frame is rejected by a particular
-        # MCU firmware, the rings are still lit instead of silently black.
-        base = scale_rgb(color[0], color[1], color[2], pct)
-        cmds.append(build_xpad_set_leds([base] * 4))
         cmds.append(
             build_mode_command(
                 "all",
@@ -240,7 +235,6 @@ def build_sequence_for_state(
         cmds.append(build_brightness(3))
         padded_zones = list(zones[:4]) + [(0, 0, 0)] * max(0, 4 - len(zones))
         scaled = [scale_rgb(zr, zg, zb, pct) for zr, zg, zb in padded_zones]
-        cmds.append(build_xpad_set_leds(scaled))
         for zone_name, (sr, sg, sb) in zip(ZONES, scaled):
             cmds.append(build_mode_command(zone_name, "solid", sr, sg, sb))
     else:
@@ -248,7 +242,6 @@ def build_sequence_for_state(
         cmds.append(build_brightness(3))
         sr, sg, sb = scale_rgb(color[0], color[1], color[2], pct)
         sr2, sg2, sb2 = scale_rgb(color2[0], color2[1], color2[2], pct)
-        cmds.append(build_xpad_set_leds([(sr, sg, sb)] * 4))
         cmds.append(
             build_mode_command(
                 "all",
