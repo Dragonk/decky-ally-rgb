@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6
+
+- **Stop fighting the MCU/kernel driver during normal use.** The plugin no longer rewrites `brightness`/`multi_intensity` on every settings change. That write made `asus_rog_ally` schedule its own static `set_leds` work, which could overwrite a running Aura effect and cause random off/blue flashes.
+- The kernel LED class is now armed only once on `PrepareForSleep(true)`, so the driver can restore the current colour across s2idle without touching sysfs at runtime.
+- Removed the experimental Aura reset/on frames (`0x5A 0xC0`, `0x5A 0xBC`). They are not part of the validated Ally protocol and reset the MCU effect, causing the factory colour to flash.
+- Send the MCU identity handshake only on real re-initialization (start, resume, USB re-enumeration), not on every mode change. Changing Static → Color Cycle → Breathing no longer resets the effect.
+- Periodic drift checking now only looks for USB hidraw re-enumeration. Writes to `brightness`/`multi_intensity` by HHD/InputPlumber/asus_rog_ally no longer trigger a re-init every 10 seconds.
+- Removed the `monotonic > 8 s` false-resume fallback and raised the clock-jump threshold to 10 s. A delayed event loop or NTP step no longer looks like a system resume.
+- The reinit button now performs a clean close/reopen + MCU handshake + effect apply without the harmful Aura reset sequence.
+
 ## 0.1.5
 
 - Source moved into [`Dragonk/rog-xbox-ally-x-steamos`](https://github.com/Dragonk/rog-xbox-ally-x-steamos) under `decky-ally-rgb/decky-plugin/`; releases now use `rgb-v*` tags.

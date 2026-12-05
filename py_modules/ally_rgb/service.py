@@ -38,6 +38,7 @@ class AllyRgbService:
         self._dbus_proc: asyncio.subprocess.Process | None = None
         self._last_battery_signature: tuple[str, tuple[int, int, int], tuple[int, int, int]] | None = None
         self._last_resume_mono: float = 0.0
+        self._last_suspend_mono: float = 0.0
 
     async def start(self) -> None:
         """Apply initial settings and start background monitors."""
@@ -142,8 +143,18 @@ class AllyRgbService:
                 if not ok:
                     self.logger.warning("RGB recovery attempt failed; will retry")
 
+    async def _handle_suspend(self, source: str) -> None:
+        """Arm the kernel LED state just before logind suspends the system."""
+        now = time.monotonic()
+        if (now - self._last_suspend_mono) < 3.0:
+            return
+        self._last_suspend_mono = now
+        self.logger.info("System suspend detected (%s); arming LED restore state", source)
+        async with self._lock:
+            self.controller.arm_sysfs_restore(self.settings)
+
     async def _suspend_watch_loop(self) -> None:
-        """Detect system suspend/resume via wall-clock vs monotonic drift."""
+        """Detect system resume via wall-clock vs monotonic drift."""
         last_wall = time.time()
         last_mono = time.monotonic()
         while self._running:
@@ -155,13 +166,14 @@ class AllyRgbService:
             last_wall = now_wall
             last_mono = now_mono
 
-            # If wall clock jumped > 2.5s ahead of monotonic (or monotonic itself jumped
-            # on kernels with CLOCK_BOOTTIME behavior), trigger resume recovery.
-            if (wall_delta - mono_delta) > 2.5 or mono_delta > 8.0:
+            # `time.monotonic()` does not advance across s2idle, so a wall
+            # clock jump much larger than the monotonic delta means resume.
+            # Use a generous threshold so NTP steps do not trigger a re-init.
+            if (wall_delta - mono_delta) > 10.0:
                 await self._trigger_resume("clock-jump")
 
     async def _verify_watch_loop(self) -> None:
-        """Periodically verify USB hidraw nodes and sysfs state did not drift."""
+        """Re-init only when the USB hidraw node actually re-enumerated."""
         while self._running:
             await asyncio.sleep(10.0)
             if not self._running:
@@ -170,7 +182,7 @@ class AllyRgbService:
                 reason = self.controller.needs_reinit(self.settings)
                 if reason:
                     self.logger.info(
-                        "Hardware state drift detected (%s); re-applying active RGB profile",
+                        "USB HID re-enumeration detected (%s); re-applying active RGB profile",
                         reason,
                     )
                     self.controller.reset_connection()
@@ -221,14 +233,22 @@ class AllyRgbService:
                     if not line_bytes:
                         break
                     line = line_bytes.decode("utf-8", errors="replace").strip()
-                    if "PrepareForSleep" in line:
+                    lower = line.lower()
+                    if "prepareforsleep" in lower:
                         saw_prepare = True
-                        if "false" in line.lower():
+                        if "boolean false" in lower or lower.endswith("false,)"):
                             await self._trigger_resume("dbus-PrepareForSleep")
                             saw_prepare = False
-                    elif saw_prepare and "boolean false" in line.lower():
-                        await self._trigger_resume("dbus-PrepareForSleep")
-                        saw_prepare = False
+                        elif "boolean true" in lower or lower.endswith("true,)"):
+                            await self._handle_suspend("dbus-PrepareForSleep")
+                            saw_prepare = False
+                    elif saw_prepare:
+                        if "boolean false" in lower or lower == "false":
+                            await self._trigger_resume("dbus-PrepareForSleep")
+                            saw_prepare = False
+                        elif "boolean true" in lower or lower == "true":
+                            await self._handle_suspend("dbus-PrepareForSleep")
+                            saw_prepare = False
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

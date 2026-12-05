@@ -91,9 +91,6 @@ def percent_to_hid_level(brightness_pct: int) -> int:
 
 
 # Static protocol frames
-RGB_AURA_RESET: bytes = pad_report([REPORT_ID_XPAD, 0xC0, 0x00, 0x01])
-RGB_AURA_ON: bytes = pad_report([REPORT_ID_XPAD, 0xBC])
-
 RGB_INIT: bytes = pad_report(
     [
         REPORT_ID_XPAD,
@@ -208,7 +205,11 @@ def build_sequence_for_state(
     cmds: list[bytes] = []
 
     if include_init:
-        cmds.extend([RGB_AURA_RESET, RGB_AURA_ON, RGB_INIT])
+        # Only send the MCU identity handshake on a real re-initialization
+        # (plugin start, resume, USB re-enumeration). Sending it on every mode
+        # change makes the MCU reset its Aura effect and briefly flash the
+        # factory colour.
+        cmds.append(RGB_INIT)
 
     if mode == "disabled" or pct == 0:
         cmds.append(build_brightness(0))

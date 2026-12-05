@@ -26,8 +26,6 @@ from ally_rgb.protocol import (
     REPORT_ID_XPAD,
     REPORT_SIZE,
     RGB_APPLY,
-    RGB_AURA_ON,
-    RGB_AURA_RESET,
     RGB_INIT,
     RGB_SET,
     build_brightness,
@@ -286,20 +284,18 @@ class TestProtocol(unittest.TestCase):
             zones=[(200, 0, 0), (0, 200, 0), (0, 0, 200), (200, 200, 0)],
             include_init=True,
         )
-        self.assertEqual(seq[0], RGB_AURA_RESET)
-        self.assertEqual(seq[1], RGB_AURA_ON)
-        self.assertEqual(seq[2], RGB_INIT)
-        self.assertEqual(seq[3], build_brightness(3))
+        self.assertEqual(seq[0], RGB_INIT)
+        self.assertEqual(seq[1], build_brightness(3))
         self.assertEqual(
-            seq[4],
+            seq[2],
             build_xpad_set_leds([(100, 0, 0), (0, 100, 0), (0, 0, 100), (100, 100, 0)]),
         )
-        self.assertEqual(seq[5][:7], bytes([REPORT_ID_LED, 0xB3, 0x01, 0x00, 100, 0, 0]))
-        self.assertEqual(seq[6][:7], bytes([REPORT_ID_LED, 0xB3, 0x02, 0x00, 0, 100, 0]))
-        self.assertEqual(seq[7][:7], bytes([REPORT_ID_LED, 0xB3, 0x03, 0x00, 0, 0, 100]))
-        self.assertEqual(seq[8][:7], bytes([REPORT_ID_LED, 0xB3, 0x04, 0x00, 100, 100, 0]))
-        self.assertEqual(seq[9], RGB_SET)
-        self.assertEqual(seq[10], RGB_APPLY)
+        self.assertEqual(seq[3][:7], bytes([REPORT_ID_LED, 0xB3, 0x01, 0x00, 100, 0, 0]))
+        self.assertEqual(seq[4][:7], bytes([REPORT_ID_LED, 0xB3, 0x02, 0x00, 0, 100, 0]))
+        self.assertEqual(seq[5][:7], bytes([REPORT_ID_LED, 0xB3, 0x03, 0x00, 0, 0, 100]))
+        self.assertEqual(seq[6][:7], bytes([REPORT_ID_LED, 0xB3, 0x04, 0x00, 100, 100, 0]))
+        self.assertEqual(seq[7], RGB_SET)
+        self.assertEqual(seq[8], RGB_APPLY)
 
 
 class TestBatteryAndSettings(unittest.TestCase):
@@ -397,12 +393,11 @@ class TestControllerIntegration(unittest.TestCase):
             ok = ctrl.apply(settings, force_reinit=True)
             self.assertTrue(ok)
             self.assertEqual((leds_dir / "sleep_animation").read_text(), "1")
-            # Kernel restore state is armed: full brightness + representative
-            # colours written as decimal packed 24-bit values.
-            self.assertEqual((leds_dir / "brightness").read_text().strip(), "255")
+            # Runtime applies no longer touch the kernel LED class, so the
+            # MCU effect is not overwritten by asus_rog_ally's workqueue.
+            self.assertEqual((leds_dir / "brightness").read_text().strip(), "0")
             self.assertEqual(
-                (leds_dir / "multi_intensity").read_text().strip(),
-                "16728064 16728064 16728064 16728064",
+                (leds_dir / "multi_intensity").read_text().strip(), "0 0 0 0"
             )
             self.assertEqual(
                 transport.writes[0],
@@ -412,13 +407,21 @@ class TestControllerIntegration(unittest.TestCase):
                 transport.feature_writes[0],
                 (str(dev_dir / "hidraw3"), build_config_rgb(True, True)),
             )
-            self.assertEqual(transport.feature_writes[1], (str(dev_dir / "hidraw3"), RGB_AURA_RESET))
-            self.assertEqual(transport.feature_writes[2], (str(dev_dir / "hidraw3"), RGB_AURA_ON))
-            self.assertEqual(transport.feature_writes[3], (str(dev_dir / "hidraw3"), RGB_INIT))
+            self.assertEqual(
+                transport.feature_writes[1], (str(dev_dir / "hidraw3"), RGB_INIT)
+            )
             # LED traffic must never go through the OUTPUT path.
             self.assertNotIn(str(dev_dir / "hidraw3"), [p for p, _ in transport.writes])
 
-    def test_needs_reinit_detects_sysfs_and_hidraw_drift(self) -> None:
+            # Suspend-time arming is the only path that writes sysfs.
+            self.assertTrue(ctrl.arm_sysfs_restore(settings))
+            self.assertEqual((leds_dir / "brightness").read_text().strip(), "255")
+            self.assertEqual(
+                (leds_dir / "multi_intensity").read_text().strip(),
+                "16728064 16728064 16728064 16728064",
+            )
+
+    def test_needs_reinit_detects_only_usb_reenumeration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sysfs_hidraw = root / "hidraw"
@@ -447,26 +450,18 @@ class TestControllerIntegration(unittest.TestCase):
             settings = normalize_settings({"mode": "color_cycle", "brightness": 80, "sleep_animation": False})
             self.assertTrue(ctrl.apply(settings, force_reinit=True))
             self.assertIsNone(ctrl.needs_reinit(settings))
-            # The plugin now arms the kernel LED class for suspend/resume.
-            self.assertEqual((leds_dir / "brightness").read_text().strip(), "204")
+            # Runtime apply must not touch the kernel LED class.
+            self.assertEqual((leds_dir / "brightness").read_text().strip(), "128")
             self.assertEqual(
-                (leds_dir / "multi_intensity").read_text().strip(),
-                "44799 44799 44799 44799",
+                (leds_dir / "multi_intensity").read_text().strip(), "0 0 0 0"
             )
 
-            # Simulate sleep_animation drift
-            (leds_dir / "sleep_animation").write_text("1\n")
-            self.assertEqual(ctrl.needs_reinit(settings), "sysfs-sleep-anim-drift")
-            (leds_dir / "sleep_animation").write_text("0\n")
-
-            # Simulate the driver resetting the LED class on resume
-            (leds_dir / "brightness").write_text("128\n")
-            self.assertEqual(ctrl.needs_reinit(settings), "sysfs-brightness-drift")
-            (leds_dir / "brightness").write_text("204\n")
-
-            (leds_dir / "multi_intensity").write_text("0 0 0 0\n")
-            self.assertEqual(ctrl.needs_reinit(settings), "sysfs-intensity-drift")
-            (leds_dir / "multi_intensity").write_text("44799 44799 44799 44799\n")
+            # Another daemon (HHD/InputPlumber) may write sysfs. That must not
+            # make the plugin re-send Aura init frames every 10 seconds.
+            (leds_dir / "brightness").write_text("0\n")
+            self.assertIsNone(ctrl.needs_reinit(settings))
+            (leds_dir / "multi_intensity").write_text("123 123 123 123\n")
+            self.assertIsNone(ctrl.needs_reinit(settings))
 
             # Simulate USB re-enumeration moving hidraw3 -> hidraw2
             h2 = sysfs_hidraw / "hidraw2" / "device"

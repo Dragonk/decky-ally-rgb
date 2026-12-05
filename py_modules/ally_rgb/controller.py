@@ -20,9 +20,6 @@ from .protocol import (
 from .sysfs import (
     find_ally_led_sysfs_dir,
     read_battery_info,
-    read_sleep_animation,
-    read_sysfs_brightness,
-    read_sysfs_multi_intensity_raw,
     write_sleep_animation,
     write_sysfs_brightness,
     write_sysfs_zones,
@@ -147,8 +144,6 @@ class AllyRgbController:
         self._last_config_rgb: tuple[bool, bool] | None = None
         self._last_sleep_anim: bool | None = None
         self._last_mode: str | None = None
-        self._expected_sysfs_brightness: int | None = None
-        self._expected_sysfs_multi: str | None = None
         self._last_apply_ok: bool | None = None
 
     def _write_feature(self, path: str, data: bytes) -> None:
@@ -193,7 +188,13 @@ class AllyRgbController:
             self._last_sleep_anim = None
 
     def needs_reinit(self, settings: dict[str, Any]) -> str | None:
-        """Check if USB hidraw nodes changed or sysfs state drifted from `settings`."""
+        """Detect USB hidraw re-enumeration that requires a full re-init.
+
+        Runtime sysfs checking was intentionally removed: the kernel driver,
+        HHD/InputPlumber and the MCU itself may legitimately touch
+        `brightness`/`multi_intensity`, and treating that as drift made the
+        plugin re-send Aura init frames every few seconds.
+        """
         with self._lock:
             rgb_dev, _ = find_ally_hid_paths(
                 sysfs_hidraw_dir=self.sysfs_hidraw_dir,
@@ -210,31 +211,6 @@ class AllyRgbController:
                 )
             ):
                 return "hidraw-changed"
-
-            if self._sysfs_led_dir is None:
-                self._sysfs_led_dir = find_ally_led_sysfs_dir(self.sysfs_leds_dir)
-
-            if self._sysfs_led_dir:
-                expected_sleep = bool(settings.get("sleep_animation", False))
-                actual_sleep = read_sleep_animation(self._sysfs_led_dir)
-                if actual_sleep is not None and actual_sleep != expected_sleep:
-                    return "sysfs-sleep-anim-drift"
-
-                if self._expected_sysfs_brightness is not None:
-                    actual_brightness = read_sysfs_brightness(self._sysfs_led_dir)
-                    if (
-                        actual_brightness is not None
-                        and actual_brightness != self._expected_sysfs_brightness
-                    ):
-                        return "sysfs-brightness-drift"
-
-                if self._expected_sysfs_multi is not None:
-                    actual_multi = read_sysfs_multi_intensity_raw(self._sysfs_led_dir)
-                    if (
-                        actual_multi is not None
-                        and actual_multi != self._expected_sysfs_multi
-                    ):
-                        return "sysfs-intensity-drift"
 
             return None
 
@@ -299,28 +275,30 @@ class AllyRgbController:
             return list(zones), pct
         return [color1] * 4, pct
 
-    def _arm_sysfs_restore_locked(
-        self,
-        hw_mode: str,
-        color1: tuple[int, int, int],
-        zones: list[tuple[int, int, int]],
-        brightness: int,
-    ) -> None:
-        if not self._sysfs_led_dir:
-            return
-        colors, pct = self._restore_colors(hw_mode, color1, zones, brightness)
-        if write_sysfs_brightness(self._sysfs_led_dir, pct):
-            self._expected_sysfs_brightness = read_sysfs_brightness(
-                self._sysfs_led_dir
+    def arm_sysfs_restore(self, settings: dict[str, Any]) -> bool:
+        """Arm the kernel LED class immediately before suspend.
+
+        `led_rgb_data.initialized` in `asus_rog_ally` is only set when
+        userspace writes the LED class. Doing this once on `PrepareForSleep`
+        lets the driver preserve the current colour across s2idle without the
+        plugin touching sysfs during normal mode changes.
+        """
+        with self._lock:
+            if self._sysfs_led_dir is None:
+                self._sysfs_led_dir = find_ally_led_sysfs_dir(self.sysfs_leds_dir)
+            if not self._sysfs_led_dir:
+                return False
+
+            hw_mode, color1, _ = self._resolve_effective_mode(settings)
+            brightness = int(settings.get("brightness", 80))
+            raw_zones = settings.get("zones", [])
+            zones = [(int(z[0]), int(z[1]), int(z[2])) for z in raw_zones[:4]]
+            colors, pct = self._restore_colors(
+                hw_mode, color1, zones, brightness
             )
-        if write_sysfs_zones(self._sysfs_led_dir, colors):
-            self._expected_sysfs_multi = read_sysfs_multi_intensity_raw(
-                self._sysfs_led_dir
-            )
-            # The driver applies this through a workqueue. Give it time to
-            # finish before staging an Aura effect, or it would overwrite it.
-            if hw_mode != "disabled":
-                time.sleep(0.15)
+            ok_brightness = write_sysfs_brightness(self._sysfs_led_dir, pct)
+            ok_zones = write_sysfs_zones(self._sysfs_led_dir, colors)
+            return ok_brightness or ok_zones
 
     def _apply_sysfs_only_locked(
         self,
@@ -340,14 +318,6 @@ class AllyRgbController:
 
         ok_brightness = write_sysfs_brightness(self._sysfs_led_dir, pct)
         ok_zones = write_sysfs_zones(self._sysfs_led_dir, colors)
-        if ok_brightness:
-            self._expected_sysfs_brightness = read_sysfs_brightness(
-                self._sysfs_led_dir
-            )
-        if ok_zones:
-            self._expected_sysfs_multi = read_sysfs_multi_intensity_raw(
-                self._sysfs_led_dir
-            )
         return ok_brightness and ok_zones
 
     def apply(self, settings: dict[str, Any], force_reinit: bool = False) -> bool:
@@ -392,17 +362,15 @@ class AllyRgbController:
             # Ensure Windows Dynamic Lighting is disabled first
             self._disable_dynamic_lighting_locked()
 
-            # Arm the kernel LED state before sending HID frames, so
-            # `asus_rog_ally` can restore a visible colour on its own.
-            self._arm_sysfs_restore_locked(hw_mode, color1, zones, brightness)
-
             # Ensure config_rgb (awake + optional boot/charging) is active
             boot = bool(settings.get("boot_animation", False))
             charging = bool(settings.get("charging_animation", False)) or bool(
                 settings.get("sleep_animation", False)
             )
             cfg_key = (boot, charging)
-            need_init = force_reinit or (self._last_mode != hw_mode)
+            # The MCU identity handshake is only needed after a real reconnect
+            # or resume. Sending it on every mode change resets the effect.
+            need_init = force_reinit
 
             try:
                 if self._last_config_rgb != cfg_key:
@@ -411,7 +379,6 @@ class AllyRgbController:
                         build_config_rgb(boot=boot, charging=charging),
                     )
                     self._last_config_rgb = cfg_key
-                    need_init = True
                     time.sleep(0.01)
 
                 frames = build_sequence_for_state(
@@ -429,7 +396,7 @@ class AllyRgbController:
                     time.sleep(0.01)
 
                 # Re-assert LED power after the init sequence in case the MCU
-                # reset clears the awake bit while handling Aura reset/init.
+                # reset clears the awake bit while handling the handshake.
                 if need_init:
                     self._write_feature(
                         self._rgb_dev.path,
