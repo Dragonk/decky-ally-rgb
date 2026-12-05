@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "py_modules"))
 
 from ally_rgb.cli import (  # noqa: E402
+    _find_systray_containment,
     _set_key,
     _set_zone,
+    _write_tray_extra_items,
     color_to_hex,
     main,
     parse_bool,
@@ -63,6 +65,23 @@ class TestCliParsing(unittest.TestCase):
             self.assertEqual(payload["settings"]["mode"], "rainbow")
             saved = json.loads((Path(tmp) / "settings.json").read_text())
             self.assertEqual(saved["mode"], "rainbow")
+
+    def test_plasma_tray_config_edit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plasma-org.kde.plasma.desktop-appletsrc"
+            path.write_text(
+                "[Containments][23][Applets][28][Configuration]\n"
+                "SystrayContainmentId=29\n"
+                "\n"
+                "[Containments][29][General]\n"
+                "extraItems=org.kde.plasma.volume\n"
+                "hiddenItems=org.deck.allyrgb\n"
+            )
+            self.assertEqual(_find_systray_containment(str(path)), 29)
+            self.assertTrue(_write_tray_extra_items(str(path), 29))
+            text = path.read_text()
+            self.assertIn("extraItems=org.kde.plasma.volume,org.deck.allyrgb", text)
+            self.assertIn("hiddenItems=\n", text)
 
 
 if __name__ == "__main__":

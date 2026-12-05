@@ -144,6 +144,162 @@ def _access_snapshot() -> dict[str, Any]:
     }
 
 
+def _plasma_config_path() -> str:
+    return os.path.expanduser("~/.config/plasma-org.kde.plasma.desktop-appletsrc")
+
+
+def _find_systray_containment(path: str) -> int | None:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                stripped = line.strip()
+                if stripped.startswith("SystrayContainmentId="):
+                    try:
+                        return int(stripped.split("=", 1)[1])
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return None
+
+
+def _write_tray_extra_items(
+    path: str, systray_id: int, widget: str = "org.deck.allyrgb"
+) -> bool:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return False
+
+    target = f"[Containments][{systray_id}][General]"
+    current = None
+    inserted = False
+    changed = False
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped
+            continue
+        if current != target or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key == "extraItems":
+            items = [item.strip() for item in value.strip().split(",") if item.strip()]
+            if widget not in items:
+                items.append(widget)
+                lines[index] = f"extraItems={','.join(items)}\n"
+                changed = True
+            inserted = True
+        elif key == "hiddenItems":
+            items = [item.strip() for item in value.strip().split(",") if item.strip()]
+            if widget in items:
+                items = [item for item in items if item != widget]
+                lines[index] = f"hiddenItems={','.join(items)}\n"
+                changed = True
+
+    if current == target and not inserted:
+        # Insert extraItems right after the section header.
+        for index, line in enumerate(lines):
+            if line.strip() == target:
+                lines.insert(index + 1, f"extraItems={widget}\n")
+                changed = True
+                break
+
+    if not any(line.strip() == target for line in lines):
+        lines.append(f"\n{target}\nextraItems={widget}\n")
+        changed = True
+
+    if not changed:
+        return True
+    tmp = f"{path}.ally-rgb.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _qdbus_add_to_tray(systray_id: int) -> bool:
+    qdbus = shutil.which("qdbus6") or shutil.which("qdbus")
+    if not qdbus:
+        return False
+    script = f"""
+var s = desktopById({systray_id});
+if (!s) {{ print("no-systray"); }}
+else {{
+    s.currentConfigGroup = ["General"];
+    var extra = s.readConfig("extraItems") || "";
+    var items = extra.length ? extra.split(",") : [];
+    if (items.indexOf("org.deck.allyrgb") === -1) {{
+        items.push("org.deck.allyrgb");
+        s.writeConfig("extraItems", items.join(","));
+    }}
+    var hidden = s.readConfig("hiddenItems") || "";
+    var hiddenItems = hidden.length ? hidden.split(",") : [];
+    var hiddenIndex = hiddenItems.indexOf("org.deck.allyrgb");
+    if (hiddenIndex !== -1) {{
+        hiddenItems.splice(hiddenIndex, 1);
+        s.writeConfig("hiddenItems", hiddenItems.join(","));
+    }}
+    s.reloadConfig();
+    print("ok");
+}}
+"""
+    try:
+        completed = subprocess.run(
+            [
+                qdbus,
+                "org.kde.plasmashell",
+                "/PlasmaShell",
+                "org.kde.PlasmaShell.evaluateScript",
+                script,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        return completed.returncode == 0 and "ok" in completed.stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def plasma_tray_add() -> dict[str, Any]:
+    path = _plasma_config_path()
+    systray_id = _find_systray_containment(path)
+    if systray_id is None:
+        return {
+            "ok": False,
+            "error": f"SystrayContainmentId not found in {path}",
+        }
+    if _qdbus_add_to_tray(systray_id):
+        return {
+            "ok": True,
+            "method": "qdbus",
+            "systray_id": systray_id,
+            "config": path,
+        }
+    if _write_tray_extra_items(path, systray_id):
+        return {
+            "ok": True,
+            "method": "config",
+            "systray_id": systray_id,
+            "config": path,
+            "note": "restart plasmashell to apply",
+        }
+    return {
+        "ok": False,
+        "error": "could not write extraItems",
+        "systray_id": systray_id,
+        "config": path,
+    }
+
+
+
 def _tail_lines(path: str, count: int = 160) -> list[str]:
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -392,6 +548,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("json", help="print settings and hardware state as JSON")
     sub.add_parser("diagnose", help="print HID, sysfs and plugin logs for troubleshooting")
+    sub.add_parser("plasma-tray-add", help="register Ally RGB in the Plasma system tray")
     sub.add_parser("apply", help="re-apply the saved profile")
     sub.add_parser("reinit", help="close/reopen HID and re-apply")
 
@@ -441,6 +598,8 @@ def main(argv: list[str] | None = None) -> int:
             result = _state(controller, settings)
         elif args.command == "diagnose":
             result = diagnose(controller, settings)
+        elif args.command == "plasma-tray-add":
+            result = plasma_tray_add()
         elif args.command == "debug":
             if args.kind == "status":
                 result = {

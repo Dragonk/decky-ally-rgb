@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.15
+
+- Add `ally-rgb plasma-tray-add`: reads `SystrayContainmentId` directly from `~/.config/plasma-org.kde.plasma.desktop-appletsrc` (Plasma 6.8 does not expose it through `readConfig()`), then adds `org.deck.allyrgb` to that containment's `extraItems` via `qdbus6` and removes it from `hiddenItems`.
+- If `qdbus` is unavailable, it edits the `[Containments][<id>][General]` section of the Plasma config directly; the installer restarts plasmashell afterwards, so the change takes effect.
+- The KDE installer now calls this command instead of the inline `readConfig("SystrayContainmentId")` script that returned `NaN` on Plasma 6.8.
+- No lighting/protocol changes.
+
 ## 0.1.14
 
 - Fix system-tray registration on Plasma 6: `SystrayContainmentId` is stored in the systemtray applet's `Configuration` group. The installer and `ally-rgb diagnose` now try `Configuration`, `General`, the default group and the applet's global config before giving up.
