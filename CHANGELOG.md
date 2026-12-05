@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.18
+
+- KDE tray context menu is short again: toggle, Static, Color Cycle, Rainbow, Off, **Control panel**, Reinitialize. The 30-item flat list is gone.
+- The full popup is now a scrollable, sectioned panel. It keeps the mode grid, brightness slider, speed/direction and sleep/power switches, and replaces the six R/G/B sliders with two colour swatches + a proper **ColorDialog** (hue/saturation/value picker) for Colour 1 and Colour 2.
+- “Control panel” in the context menu opens the full popup directly.
+- No protocol/lighting changes.
+
 ## 0.1.17
 
 - Expand the KDE tray context menu to match the audio applet's level of control: all modes (Static, Breathing, Color Cycle, Rainbow, Strobing, 4 Zones, Battery, Off), brightness presets (25/50/75/100%), speed (Low/Medium/High), direction (Left/Right), sleep animation, boot/shutdown animation and charging animation, plus Reinitialize.

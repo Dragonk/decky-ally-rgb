@@ -1,6 +1,6 @@
 {
   "name": "decky-ally-rgb",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "Decky Loader plugin for full RGB lighting control on ASUS ROG Xbox Ally X and ROG Ally",
   "type": "module",
   "scripts": {
