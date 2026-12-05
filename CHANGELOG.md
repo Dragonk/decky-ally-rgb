@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.23
+
+- Stop depending on Plasma's system-tray popup entirely. The panel is now a **custom `QQC2.Popup`** opened directly by the tray icon's click and by the **Control panel** context-menu action.
+- Extract the whole control UI into `ControlPanel.qml`, used by both the popup and the standard full representation. It contains the mode grid, brightness, speed/direction, Colour 1/2 tabs with R/G/B sliders and sleep/power switches.
+- This bypasses the case where `fullRepresentation loaded` was logged but Plasma never displayed the tray popup.
+- No protocol/lighting changes.
+
 ## 0.1.22
 
 - The tray icon no longer intercepts mouse clicks with its own `MouseArea`. Plasma's system tray (`AbstractItem`) must receive the click to mark the applet active and open its popup. The compact representation is now a plain `Item` with a `HoverHandler` (visual hover only).
