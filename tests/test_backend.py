@@ -534,11 +534,11 @@ class TestControllerIntegration(unittest.TestCase):
 
             asyncio.run(run_test())
 
-            self.assertEqual(
-                sleep_calls, [2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0]
-            )
+            # Two successful applies cover the boot USB reset; the old
+            # nine re-applies caused visible B4/B5 blinks for two minutes.
+            self.assertEqual(sleep_calls, [2.0, 5.0])
             init_writes = [w for w in transport.feature_writes if w[1] == RGB_INIT]
-            self.assertEqual(len(init_writes), 9)
+            self.assertEqual(len(init_writes), 2)
 
     def test_settings_watch_reloads_kde_cli_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -718,14 +718,13 @@ class TestControllerIntegration(unittest.TestCase):
 
             asyncio.run(run_test())
 
-            self.assertEqual(
-                sleep_calls,
-                [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 90.0, 120.0],
-            )
+            # Stop after two successful applies; later retries caused a
+            # B4/B5 blink every 1-2 minutes after resume.
+            self.assertEqual(sleep_calls, [0.5, 1.0])
             dyn_writes = [w for w in transport.writes if w[1] == DYNAMIC_LIGHTING_DISABLE]
             self.assertEqual(len(dyn_writes), 1)
             init_writes = [w for w in transport.feature_writes if w[1] == RGB_INIT]
-            self.assertEqual(len(init_writes), 10)
+            self.assertEqual(len(init_writes), 2)
 
 
 if __name__ == "__main__":

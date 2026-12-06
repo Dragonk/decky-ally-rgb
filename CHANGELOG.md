@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.32
+
+- **Stop the repeated post-boot/post-resume blinks.** Every effect apply ends
+  with `SET 0xB5` / `APPLY 0xB4`, and the MCU visibly blinks when those are
+  sent. The startup and resume recovery loops used to re-apply 9-10 times
+  (up to five minutes after wake), so the rings blinked every 1-2 minutes.
+  They now stop after **two successful applies**, which still covers the USB
+  reset but leaves only the initial blinks.
+- Failures still use the full widening backoff, so a slow MCU after deep sleep
+  is still handled.
+- No protocol/settings changes.
+
 ## 0.1.31
 
 - **Use the OpenRGB/kernel report layout for Aura effects.** Brightness

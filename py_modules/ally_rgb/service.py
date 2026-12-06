@@ -153,6 +153,7 @@ class AllyRgbService:
         # After a long s2idle the ASUS MCU can take tens of seconds to accept
         # FEATURE reports again, and the kernel driver re-probes late. Use a
         # widening backoff instead of giving up after five seconds.
+        successes = 0
         for index, delay in enumerate(
             (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 90.0, 120.0)
         ):
@@ -169,7 +170,15 @@ class AllyRgbService:
                     force_reinit=True,
                     preserve_dynamic_lighting=index > 0,
                 )
-                if not ok:
+                if ok:
+                    successes += 1
+                    # B4/B5 blinks the rings on every apply. Two successful
+                    # applies are enough to cover the USB reset; do not keep
+                    # blinking for five minutes when the MCU is already ready.
+                    if successes >= 2:
+                        return
+                else:
+                    successes = 0
                     self.logger.warning(
                         "RGB recovery attempt %d failed: %s",
                         index + 1,
@@ -183,6 +192,7 @@ class AllyRgbService:
         Steam session can still reset the rings after the first apply. Keep
         re-asserting the saved profile for the first minute.
         """
+        successes = 0
         for delay in (2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0):
             await asyncio.sleep(delay)
             if not self._running:
@@ -195,7 +205,12 @@ class AllyRgbService:
                     force_reinit=True,
                     preserve_dynamic_lighting=True,
                 )
-                if not ok:
+                if ok:
+                    successes += 1
+                    if successes >= 2:
+                        return
+                else:
+                    successes = 0
                     self.logger.warning(
                         "Startup RGB apply failed: %s",
                         self.controller.last_error,
