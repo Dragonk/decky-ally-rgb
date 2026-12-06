@@ -17,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from typing import Any
 
 from .controller import AllyRgbController
@@ -525,6 +526,40 @@ def _apply_and_report(
     return result
 
 
+def _resume_and_report(
+    controller: AllyRgbController,
+    settings: dict[str, Any],
+    delays: tuple[float, ...] = (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 90.0, 120.0),
+) -> dict[str, Any]:
+    """Re-apply the saved profile after resume, tolerating a slow MCU.
+
+    The kernel's asus_rog_ally driver programs a static black Aura frame on
+    suspend and does not restore the animated effect on normal s2idle resume.
+    The USB device is also reset, and InputPlumber re-runs its hide rules, so
+    the first attempts can fail or be ignored while the MCU is still booting.
+    """
+    ok = False
+    for index, delay in enumerate(delays):
+        time.sleep(delay)
+        controller.reset_connection(preserve_dynamic_lighting=index > 0)
+        controller.discover(force=True)
+        ok = controller.apply(
+            settings,
+            force_reinit=True,
+            preserve_dynamic_lighting=index > 0,
+        )
+        if ok:
+            break
+        print(
+            f"ally-rgb resume: attempt {index + 1} failed: "
+            f"{controller.last_error or 'HID device not ready'}",
+            file=sys.stderr,
+        )
+    result = _state(controller, settings)
+    result["ok"] = ok
+    return result
+
+
 def _set_key(
     settings: dict[str, Any], key: str, value: str
 ) -> dict[str, Any]:
@@ -594,6 +629,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("plasma-tray-add", help="register Ally RGB in the Plasma system tray")
     sub.add_parser("apply", help="re-apply the saved profile")
     sub.add_parser("reinit", help="close/reopen HID and re-apply")
+    sub.add_parser("resume", help="re-apply after resume with a widening retry backoff")
 
     debug_parser = sub.add_parser("debug", help="send a raw test frame")
     debug_parser.add_argument(
@@ -702,6 +738,8 @@ def main(argv: list[str] | None = None) -> int:
             controller.reset_connection()
             controller.discover(force=True)
             result = _apply_and_report(store, controller, settings)
+        elif args.command == "resume":
+            result = _resume_and_report(controller, settings)
         elif args.command == "set":
             settings = _set_key(settings, args.key, args.value)
             result = _apply_and_report(store, controller, settings)

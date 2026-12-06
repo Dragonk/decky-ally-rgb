@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "py_modules"))
 
 from ally_rgb.battery import battery_effect_for_state, battery_gradient_color
+from ally_rgb.cli import _resume_and_report
 from ally_rgb.controller import (
     AllyRgbController,
     LinuxHidrawTransport,
@@ -59,6 +60,13 @@ class MockTransport:
 
     def close(self) -> None:
         self.closed = True
+
+
+class FailingTransport(MockTransport):
+    """Transport whose FEATURE writes fail like a stale/denied hidraw node."""
+
+    def write_feature(self, path: str, data: bytes) -> None:
+        raise OSError(f"Permission denied opening {path}")
 
 
 def _make_vendor_descriptor(usage_page: int, usage: int) -> bytes:
@@ -587,6 +595,76 @@ class TestControllerIntegration(unittest.TestCase):
             ctrl.reset_connection()
             self.assertFalse(ctrl._dynamic_lighting_disabled)
 
+    def test_hid_write_error_does_not_write_kernel_led_class(self) -> None:
+        """A failed/denied hidraw open must not arm asus_rog_ally via sysfs.
+
+        After resume InputPlumber hides hidraw4 (`MODE:=0000`). Writing
+        brightness/multi_intensity as a fallback makes the kernel restore a
+        static colour and dismisses the Aura effect.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sysfs_hidraw = root / "hidraw"
+            dev_dir = root / "dev"
+            leds_dir = root / "leds" / "ally:rgb:joystick_rings"
+            dev_dir.mkdir(parents=True)
+            leds_dir.mkdir(parents=True)
+
+            (leds_dir / "brightness").write_text("128\n")
+            (leds_dir / "multi_index").write_text("rgb rgb rgb rgb\n")
+            (leds_dir / "multi_intensity").write_text("0 0 0 0\n")
+
+            h4 = sysfs_hidraw / "hidraw4" / "device"
+            h4.mkdir(parents=True)
+            (h4 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h4 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0079))
+
+            ctrl = AllyRgbController(
+                transport=FailingTransport(),
+                sysfs_hidraw_dir=str(sysfs_hidraw),
+                dev_dir=str(dev_dir),
+                sysfs_leds_dir=str(root / "leds"),
+            )
+            settings = normalize_settings({"mode": "solid", "brightness": 80})
+            self.assertFalse(ctrl.apply(settings, force_reinit=True))
+            self.assertIn("Permission denied", ctrl.last_error or "")
+            self.assertEqual((leds_dir / "brightness").read_text().strip(), "128")
+            self.assertEqual(
+                (leds_dir / "multi_intensity").read_text().strip(), "0 0 0 0"
+            )
+
+    def test_cli_resume_stops_at_first_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sysfs_hidraw = root / "hidraw"
+            dev_dir = root / "dev"
+            dev_dir.mkdir(parents=True)
+
+            h4 = sysfs_hidraw / "hidraw4" / "device"
+            h4.mkdir(parents=True)
+            (h4 / "uevent").write_text("HID_ID=0003:00000B05:00001B4C\nHID_NAME=Ally\n")
+            (h4 / "report_descriptor").write_bytes(_make_vendor_descriptor(0xFF31, 0x0079))
+
+            transport = MockTransport()
+            ctrl = AllyRgbController(
+                transport=transport,
+                sysfs_hidraw_dir=str(sysfs_hidraw),
+                dev_dir=str(dev_dir),
+                sysfs_leds_dir=str(root / "leds"),
+                power_supply_dir=str(root / "power_supply"),
+            )
+            settings = normalize_settings({"mode": "color_cycle", "brightness": 80})
+            sleeps: list[float] = []
+
+            with patch("ally_rgb.cli.time.sleep", side_effect=sleeps.append):
+                result = _resume_and_report(ctrl, settings, delays=(0.5, 1.0, 2.0))
+
+            self.assertTrue(result["ok"])
+            # 0.5 s is the resume delay; 0.01 s entries come from the
+            # controller's inter-frame pacing.
+            self.assertEqual([delay for delay in sleeps if delay >= 0.1], [0.5])
+            self.assertIn(RGB_INIT, [frame for _, frame in transport.feature_writes])
+
     def test_service_multistage_resume_recovery(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -627,11 +705,14 @@ class TestControllerIntegration(unittest.TestCase):
 
             asyncio.run(run_test())
 
-            self.assertEqual(sleep_calls, [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0])
+            self.assertEqual(
+                sleep_calls,
+                [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 90.0, 120.0],
+            )
             dyn_writes = [w for w in transport.writes if w[1] == DYNAMIC_LIGHTING_DISABLE]
             self.assertEqual(len(dyn_writes), 1)
             init_writes = [w for w in transport.feature_writes if w[1] == RGB_INIT]
-            self.assertEqual(len(init_writes), 7)
+            self.assertEqual(len(init_writes), 10)
 
 
 if __name__ == "__main__":

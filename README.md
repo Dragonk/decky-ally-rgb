@@ -1,19 +1,96 @@
 # Decky Ally RGB
 
-Dedicated **Decky Loader** plugin for full hardware RGB control on **ASUS ROG Xbox Ally X (RC73XA)** and the **ROG Ally** family running **Bazzite / SteamOS**.
+Dedicated **Decky Loader** plugin for full hardware RGB control on **ASUS ROG Xbox Ally X (RC73XA)** and the **ROG Ally** family running **Bazzite / SteamOS / CachyOS**.
 
 ## Features
 
 - **Zero external Python dependencies:** Uses only Python stdlib (`os`, `fcntl`, `glob`, `asyncio`, `json`) and parses `/sys/class/hidraw/*/device/report_descriptor` directly to find `0xFF31:0x0079` (LED/effect collection, report `0x5D`) and `0x0059:0x0001` (Windows Dynamic Lighting). RGB commands are sent as **FEATURE** reports via `HIDIOCSFEATURE`, the same path `asus_rog_ally` and asusctl use. Works reliably on Decky Loader v3.3.1+ frozen Python 3.14/3.15 without `termios` or `hidapi`.
 - **All Hardware Modes:** Static, Breathing (2 colors), Color Cycle, Rainbow (Left/Right), Strobing, 4 Independent Zones (2 halves per thumbstick), Battery-reactive mode (red → yellow → green + charging pulse), and Off.
-- **Sleep & Power:** Controls `sysfs` `sleep_animation`, hardware `config_rgb` (`boot` / `charging`), re-applies the saved profile for the first minute after boot, and retries with a widening backoff (`0.5 … 30 s`) after system suspend/resume.
-- **KDE Plasma applet:** Desktop Mode tray applet and `ally-rgb` CLI share the same settings and backend. See [`../README.md`](../README.md#kde-plasma-applet-desktop-mode).
+- **Sleep & Power:** Controls `sysfs` `sleep_animation`, hardware `config_rgb` (`boot` / `charging`), re-applies the saved profile for the first minute after boot, and recovers from suspend/resume for up to ~5 minutes with a widening backoff (`0.5 … 120 s`).
+- **KDE Plasma applet + CLI:** Desktop Mode tray applet and `ally-rgb` CLI share the same settings and backend, with a post-resume systemd user service.
 - **Bilingual UI (PL / EN):** Automatically follows Steam's UI language with an optional manual override.
 
-## Quick Install
+## Install the Decky plugin
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Dragonk/decky-ally-rgb/main/install.sh | bash
 ```
 
 The installer downloads the newest `v*` release from the [release page](https://github.com/Dragonk/decky-ally-rgb/releases) and restarts Decky Loader.
+
+You can also use Decky Loader → gear icon → **Developer mode** → **Install Plugin from URL** with the ZIP link from the latest release.
+
+## Desktop Mode (KDE applet, CLI and resume service)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dragonk/decky-ally-rgb/main/install-kde.sh -o install-kde.sh
+bash install-kde.sh
+```
+
+This installs:
+
+| Component | Path |
+| --- | --- |
+| `ally-rgb` CLI | `~/.local/bin/ally-rgb` |
+| Shared backend | `~/.local/share/ally-rgb/py_modules/ally_rgb/` |
+| Plasma applet | `~/.local/share/plasma/plasmoids/org.deck.allyrgb/` |
+| udev rule | `/etc/udev/rules.d/99-rog-ally-rgb.rules` |
+| Resume unit | `~/.config/systemd/user/ally-rgb-resume.service` |
+
+The applet is marked `EnabledByDefault`. If it does not appear, open the tray settings and enable **Ally RGB** under **Application Status**, then restart Plasma.
+
+Useful commands:
+
+```bash
+ally-rgb json                     # settings + hardware state
+ally-rgb set mode color_cycle
+ally-rgb set brightness 40
+ally-rgb resume                   # manual post-resume re-apply
+ally-rgb diagnose                 # HID, udev, logs and Plasma diagnostics
+```
+
+## Why deep sleep used to lose the RGB profile
+
+After every suspend/resume the USB device is reset, and two things happen:
+
+1. `asus_rog_ally` programs a **static black Aura frame** on suspend (`ally_rgb_store_settings()` → `ally_rgb_set_static_from_multi()`). On a normal s2idle resume it only restores the gamepad settings; the animated effect is not restored by the driver.
+2. InputPlumber re-runs its late hide rules for `hidraw4` (`MODE:="0000"`, `chmod 000`, `setfacl -b`). The old `MODE="0666"` rule could not override the final mode, so the CLI/KDE backend, running as the desktop user, could not reopen the LED node. It then wrote `brightness`/`multi_intensity` as a fallback, which made `asus_rog_ally` restore a static colour and dismiss the Aura effect.
+
+Fixed in `0.1.26`:
+
+- a late udev `RUN+="chmod 0666"` rule for the N-KEY LED interface, executed after InputPlumber's `96-*-late.rules`;
+- `ally-rgb resume` and `ally-rgb-resume.service`, which retry for up to ~5 minutes after wake;
+- no sysfs fallback when a HID node exists but a write fails;
+- the Decky backend also retries resume recovery for up to ~5 minutes.
+
+## Troubleshooting
+
+```bash
+# Is the LED node writable by the desktop user?
+ls -l /dev/hidraw*
+udevadm info /dev/hidraw4 | grep -E 'ID_USB_INTERFACE_NUM|TAGS'
+ally-rgb diagnose | python3 -m json.tool
+
+# After a manual test suspend:
+ally-rgb resume
+
+# Is the resume unit enabled?
+systemctl --user status ally-rgb-resume.service
+```
+
+If **HHD** or another daemon also manages `/sys/class/leds/ally:rgb:joystick_rings`, disable its RGB/LED management. Only one component should own the rings.
+
+## Development
+
+```bash
+pnpm install
+pnpm build
+python3 -m unittest discover -s tests -v
+python3 scripts/package.py
+```
+
+The release workflow builds `Decky-Ally-RGB-v<version>.zip` for tags `v*`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

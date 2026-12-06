@@ -153,7 +153,9 @@ class AllyRgbService:
         # After a long s2idle the ASUS MCU can take tens of seconds to accept
         # FEATURE reports again, and the kernel driver re-probes late. Use a
         # widening backoff instead of giving up after five seconds.
-        for index, delay in enumerate((0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0)):
+        for index, delay in enumerate(
+            (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 90.0, 120.0)
+        ):
             await asyncio.sleep(delay)
             if not self._running:
                 return

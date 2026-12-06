@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.26
+
+- **Fix the RGB profile being lost after deep sleep / resume.** `asus_rog_ally`
+  programs a static black Aura frame on suspend and does not restore the
+  animation on a normal s2idle resume, so userspace must re-apply it.
+- **Fix the post-resume permission loss.** InputPlumber's late hide rules use
+  `MODE:="0000"` plus `chmod 000` / `setfacl -b` on `hidraw4`, which runs after
+  the old `MODE="0666"` rule. The new `udev/99-rog-ally-rgb.rules` restores
+  `0666` with a `RUN` command after those rules, and `install-kde.sh` applies
+  it to the current nodes immediately.
+- **No more sysfs fallback when HID is present but a write fails.** The old
+  fallback wrote `brightness`/`multi_intensity`, which makes `asus_rog_ally`
+  remember a static colour and dismiss the Aura animation. A failed write now
+  closes the stale descriptor and lets the retry path run instead.
+- **New `ally-rgb resume` command** with a `0.5 … 120 s` widening backoff and
+  `systemd/user/ally-rgb-resume.service`, bound to `suspend.target`,
+  `hibernate.target`, `hybrid-sleep.target` and `suspend-then-hibernate.target`.
+- **Decky resume recovery extended to ~5 minutes** so a slow MCU after a long
+  s2idle window is still handled.
+- `install-kde.sh` now works from the split repository layout (the old script
+  looked for `decky-plugin/`, which no longer exists here), installs the udev
+  rule and resume unit in one step, and supports `uninstall`.
+
 ## 0.1.25
 
 - Move the plugin, the `ally-rgb` CLI and the KDE Plasma applet into the

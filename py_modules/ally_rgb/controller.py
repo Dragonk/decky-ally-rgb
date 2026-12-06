@@ -418,8 +418,14 @@ class AllyRgbController:
                 self._last_error = None
                 return True
             except OSError as exc:
+                # Never fall back to the kernel LED class while a HID node is
+                # present. Writing brightness/multi_intensity makes
+                # asus_rog_ally remember a static colour and schedule its own
+                # set_leds work, which overrides the Aura effect (and is what
+                # produced the off/blue rings after resume). Close the stale
+                # descriptor and let the caller retry instead.
                 self.logger.warning(
-                    "HID FEATURE write error on %s, trying sysfs fallback: %s",
+                    "HID FEATURE write error on %s (not using sysfs fallback): %s",
                     self._rgb_dev.path,
                     exc,
                 )
@@ -430,8 +436,5 @@ class AllyRgbController:
                 self._dynamic_lighting_disabled = False
                 self._last_config_rgb = None
                 self._last_mode = None
-                ok = self._apply_sysfs_only_locked(
-                    hw_mode, color1, zones, brightness
-                )
-                self._last_apply_ok = ok
-                return ok
+                self._last_apply_ok = False
+                return False
