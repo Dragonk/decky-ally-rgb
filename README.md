@@ -35,7 +35,8 @@ This installs:
 | Shared backend | `~/.local/share/ally-rgb/py_modules/ally_rgb/` |
 | Plasma applet | `~/.local/share/plasma/plasmoids/org.deck.allyrgb/` |
 | udev rule | `/etc/udev/rules.d/99-rog-ally-rgb.rules` |
-| Resume unit | `~/.config/systemd/user/ally-rgb-resume.service` |
+| Resume trigger | `/etc/systemd/system-sleep/90-ally-rgb` |
+| Resume service | `/etc/systemd/system/ally-rgb-resume.service` |
 
 The applet is marked `EnabledByDefault`. If it does not appear, open the tray settings and enable **Ally RGB** under **Application Status**, then restart Plasma.
 
@@ -59,7 +60,7 @@ After every suspend/resume the USB device is reset, and two things happen:
 Fixed in `0.1.26`:
 
 - a late udev `RUN+="chmod 0666"` rule for the N-KEY LED interface, executed after InputPlumber's `96-*-late.rules`;
-- `ally-rgb resume` and `ally-rgb-resume.service`, which retry for up to ~5 minutes after wake;
+- `ally-rgb resume` and a system `ally-rgb-resume.service`, which retry for up to ~5 minutes after wake; a root `system-sleep` hook starts the unit, because user managers do not provide `suspend.target`/`hibernate.target` and may still be frozen at that point;
 - no sysfs fallback when a HID node exists but a write fails;
 - the Decky backend also retries resume recovery for up to ~5 minutes.
 
@@ -74,8 +75,10 @@ ally-rgb diagnose | python3 -m json.tool
 # After a manual test suspend:
 ally-rgb resume
 
-# Is the resume unit enabled?
-systemctl --user status ally-rgb-resume.service
+# Resume wiring (the system unit is started by the sleep hook)
+ls -l /etc/systemd/system-sleep/90-ally-rgb
+systemctl status ally-rgb-resume.service
+journalctl -u ally-rgb-resume.service -b
 ```
 
 If **HHD** or another daemon also manages `/sys/class/leds/ally:rgb:joystick_rings`, disable its RGB/LED management. Only one component should own the rings.

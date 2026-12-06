@@ -97,22 +97,34 @@ install_files() {
     rm -rf "${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
     cp -a "${SRC}/plasma/org.deck.allyrgb" "${HOME_DIR}/.local/share/plasma/plasmoids/"
 
-    echo "4/6 Installing the post-resume user service"
-    install -d "${HOME_DIR}/.config/systemd/user"
-    install -m 644 "${SRC}/systemd/user/ally-rgb-resume.service" \
-        "${HOME_DIR}/.config/systemd/user/ally-rgb-resume.service"
+    echo "4/6 Installing the post-resume system unit and sleep hook"
+    UNIT_TMP="$(mktemp)"
+    sed -e "s|@ALLY_RGB_USER@|${TARGET_USER}|g" \
+        -e "s|@ALLY_RGB_HOME@|${HOME_DIR}|g" \
+        "${SRC}/systemd/system/ally-rgb-resume.service" > "${UNIT_TMP}"
+    ${SUDO} install -D -m 644 "${UNIT_TMP}" /etc/systemd/system/ally-rgb-resume.service
+    rm -f "${UNIT_TMP}"
+    # The hook starts the system unit after wake; user managers have no
+    # suspend.target/hibernate.target and may still be frozen at this point.
+    ${SUDO} install -D -m 755 "${SRC}/systemd/system-sleep/90-ally-rgb" \
+        /etc/systemd/system-sleep/90-ally-rgb
 
     if [[ "${EUID}" -eq 0 && "${TARGET_USER}" != "root" ]]; then
         chown -R "${TARGET_USER}:$(id -gn "${TARGET_USER}")" \
             "${HOME_DIR}/.local/bin/ally-rgb" \
             "${HOME_DIR}/.local/share/ally-rgb" \
-            "${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb" \
-            "${HOME_DIR}/.config/systemd/user/ally-rgb-resume.service"
+            "${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
     fi
 
     if command -v systemctl >/dev/null 2>&1; then
+        # Remove the old (never triggered) user unit from 0.1.27.
+        run_as_user systemctl --user disable --now ally-rgb-resume.service || true
+        rm -f "${HOME_DIR}/.config/systemd/user/ally-rgb-resume.service"
+        for target in suspend hibernate hybrid-sleep suspend-then-hibernate; do
+            rm -f "${HOME_DIR}/.config/systemd/user/${target}.target.wants/ally-rgb-resume.service"
+        done
         run_as_user systemctl --user daemon-reload || true
-        run_as_user systemctl --user enable ally-rgb-resume.service || true
+        ${SUDO} systemctl daemon-reload || true
     fi
 
     echo "5/6 Registering the applet and applying the saved profile"
@@ -132,7 +144,8 @@ install_files() {
     echo "  CLI:       ${HOME_DIR}/.local/bin/ally-rgb"
     echo "  Applet:    ${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
     echo "  udev:      /etc/udev/rules.d/99-rog-ally-rgb.rules"
-    echo "  Resume:    ${HOME_DIR}/.config/systemd/user/ally-rgb-resume.service"
+    echo "  Resume:    /etc/systemd/system/ally-rgb-resume.service"
+    echo "             /etc/systemd/system-sleep/90-ally-rgb"
     echo
     echo "The applet is marked EnabledByDefault. If it is not in the tray, open"
     echo "tray settings and enable Ally RGB under Application Status."
@@ -140,11 +153,16 @@ install_files() {
 }
 
 uninstall_files() {
-    echo "Removing the post-resume service"
+    echo "Removing the post-resume service and sleep hook"
     if command -v systemctl >/dev/null 2>&1; then
+        ${SUDO} systemctl disable --now ally-rgb-resume.service || true
         run_as_user systemctl --user disable --now ally-rgb-resume.service || true
     fi
+    ${SUDO} rm -f /etc/systemd/system/ally-rgb-resume.service /etc/systemd/system-sleep/90-ally-rgb
     rm -f "${HOME_DIR}/.config/systemd/user/ally-rgb-resume.service"
+    for target in suspend hibernate hybrid-sleep suspend-then-hibernate; do
+        rm -f "${HOME_DIR}/.config/systemd/user/${target}.target.wants/ally-rgb-resume.service"
+    done
 
     echo "Removing the CLI and applet"
     rm -f "${HOME_DIR}/.local/bin/ally-rgb"
@@ -158,6 +176,7 @@ uninstall_files() {
 
     if command -v systemctl >/dev/null 2>&1; then
         run_as_user systemctl --user daemon-reload || true
+        ${SUDO} systemctl daemon-reload || true
     fi
     echo "Done. Settings in ~/homebrew/settings/Decky Ally RGB were kept."
 }

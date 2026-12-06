@@ -1,0 +1,10 @@
+#!/bin/sh
+# systemd-sleep hook: start the system-wide resume unit after wake.
+#
+# This deliberately does not use `systemctl --user`: user managers do not
+# provide suspend.target/hibernate.target, and the user manager may still be
+# frozen while the post-sleep hook runs. A system unit running the CLI through
+# runuser works independently of the graphical session.
+[ "${1:-}" = "post" ] || exit 0
+systemctl start --no-block ally-rgb-resume.service || true
+exit 0

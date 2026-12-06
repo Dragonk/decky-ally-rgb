@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "py_modules"))
@@ -23,6 +24,7 @@ from ally_rgb.cli import (  # noqa: E402
     parse_bool,
     parse_color,
 )
+from ally_rgb.controller import AllyRgbController  # noqa: E402
 from ally_rgb.settings import DEFAULT_SETTINGS, normalize_settings  # noqa: E402
 
 
@@ -56,10 +58,21 @@ class TestCliParsing(unittest.TestCase):
 
     def test_cli_persists_settings_without_hardware(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "dev").mkdir()
+            controller = AllyRgbController(
+                sysfs_hidraw_dir=str(root / "hidraw"),
+                dev_dir=str(root / "dev"),
+                sysfs_leds_dir=str(root / "leds"),
+                power_supply_dir=str(root / "power_supply"),
+            )
             out = io.StringIO()
-            with redirect_stdout(out):
+            with (
+                patch("ally_rgb.cli._controller", return_value=controller),
+                redirect_stdout(out),
+            ):
                 code = main(["--settings-dir", tmp, "set", "mode", "rainbow"])
-            self.assertEqual(code, 1)  # no ASUS HID on the test host
+            self.assertEqual(code, 1)  # no ASUS HID in the isolated fixture
             payload = json.loads(out.getvalue())
             self.assertFalse(payload["ok"])
             self.assertEqual(payload["settings"]["mode"], "rainbow")

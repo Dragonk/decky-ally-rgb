@@ -1,0 +1,12 @@
+[Unit]
+Description=Re-apply ASUS ROG Ally RGB after suspend/resume
+Documentation=https://github.com/Dragonk/decky-ally-rgb
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+# Runs as the desktop user so it reads the same settings and can use the
+# udev 0666 LED node. The CLI retries for up to ~5 minutes after wake.
+ExecStart=/usr/bin/runuser -u @ALLY_RGB_USER@ -- env HOME=@ALLY_RGB_HOME@ @ALLY_RGB_HOME@/.local/bin/ally-rgb resume
+TimeoutStartSec=8min
+Nice=10

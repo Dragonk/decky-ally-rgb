@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.28
+
+- **Fix the resume unit not being triggered.** A user manager has no
+  `suspend.target`, `hibernate.target`, `hybrid-sleep.target` or
+  `suspend-then-hibernate.target`; enabling a unit with `WantedBy=` those
+  targets only produced "added as a dependency to a non-existent unit"
+  warnings. Resume is now handled by a **system** unit
+  (`/etc/systemd/system/ally-rgb-resume.service`), started with
+  `systemctl start --no-block` from the root
+  `/etc/systemd/system-sleep/90-ally-rgb` hook after `post` resume. The unit
+  runs the CLI as the desktop user via `runuser`, so it works even while the
+  user manager/session is still frozen.
+- `install-kde.sh` installs the sleep hook and system unit, removes the stale
+  user unit and `*.target.wants` symlinks from 0.1.27, and no longer enables
+  anything against non-existent user targets.
+- No plugin/runtime changes on top of 0.1.26/0.1.27.
+
 ## 0.1.27
 
 - **Fix `install.sh` extracting an invalid URL** from the GitHub releases API.
