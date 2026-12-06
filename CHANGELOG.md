@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.27
+
+- **Fix `install.sh` extracting an invalid URL** from the GitHub releases API.
+  The old regex could match the install/Decky links inside a release body and
+  run them together with the ZIP URL, producing
+  `curl: (3) URL rejected: Bad path`. The installer now parses only
+  `browser_download_url` fields and then filters for
+  `Decky-Ally-RGB-v*.zip`.
+- No plugin/runtime changes; this is an installer-only fix on top of 0.1.26.
+
 ## 0.1.26
 
 - **Fix the RGB profile being lost after deep sleep / resume.** `asus_rog_ally`

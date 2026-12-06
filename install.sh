@@ -31,8 +31,13 @@ done
 
 echo "Fetching the latest Decky Ally RGB release from ${REPO}..."
 RELEASES_JSON="$(curl -fsSL "${RELEASES_URL}")"
+# Only parse the browser_download_url fields. Release bodies also contain
+# URLs (install commands, Decky links), and a broad https:// regex can match
+# across the escaped JSON body and produce an invalid URL.
 ZIP_URL="$(printf '%s\n' "${RELEASES_JSON}" \
-    | grep -oE "https://[^\"]+/releases/download/v[^\"]+/Decky-Ally-RGB-v[^\"]+\.zip" \
+    | grep -oE '"browser_download_url":[[:space:]]*"[^"]+"' \
+    | grep -E 'Decky-Ally-RGB-v[^"]+\.zip' \
+    | sed -E 's/.*"(https:[^"]+)"/\1/' \
     | sort -uV | tail -n1 || true)"
 
 if [[ -z "${ZIP_URL}" ]]; then
