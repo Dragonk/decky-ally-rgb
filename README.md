@@ -63,12 +63,20 @@ After every suspend/resume the USB device is reset, and two things happen:
 1. `asus_rog_ally` programs a **static black Aura frame** on suspend (`ally_rgb_store_settings()` → `ally_rgb_set_static_from_multi()`). On a normal s2idle resume it only restores the gamepad settings; the animated effect is not restored by the driver.
 2. InputPlumber re-runs its late hide rules for `hidraw4` (`MODE:="0000"`, `chmod 000`, `setfacl -b`). The old `MODE="0666"` rule could not override the final mode, so the CLI/KDE backend, running as the desktop user, could not reopen the LED node. It then wrote `brightness`/`multi_intensity` as a fallback, which made `asus_rog_ally` restore a static colour and dismiss the Aura effect.
 
-Fixed in `0.1.26`:
+Fixed in `0.1.26`–`0.1.30`:
 
 - a late udev `RUN+="chmod 0666"` rule for the N-KEY LED interface, executed after InputPlumber's `96-*-late.rules`;
 - `ally-rgb resume` and a system `ally-rgb-resume.service`, which retry for up to ~5 minutes after wake; a root `system-sleep` hook starts the unit, because user managers do not provide `suspend.target`/`hibernate.target` and may still be frozen at that point;
 - no sysfs fallback when a HID node exists but a write fails;
-- the Decky backend also retries resume recovery for up to ~5 minutes.
+- the Decky backend also retries resume recovery for up to ~5 minutes;
+- OpenRGB-style LED-page re-initialization (`0x5D 0xB9` + the `0x5D` identity string) on every real re-init, so the MCU leaves the kernel's static/software mode and accepts Aura effects again.
+
+`asus_rog_ally` also keeps an in-memory static colour. Once sysfs
+`brightness`/`multi_intensity` has been written, `led_rgb_data.initialized`
+stays true until reboot and the driver restores that static colour on
+`reset_resume`. If the rings are stuck on a static colour after installing
+`0.1.30`, **reboot once**. In the 4-token `multi_intensity` layout the value is
+a packed 24-bit colour: `79 79 79 79` is `0x00004F` = blue at 31% brightness.
 
 ## Troubleshooting
 

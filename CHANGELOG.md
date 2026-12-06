@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.30
+
+- **Fix the static blue/other static colour after resume.** `asus_rog_ally`
+  keeps a cached static colour and restores it on `reset_resume` when
+  `led_rgb_data.initialized` is set. The old CLI wrote sysfs before the
+  permission fix, which armed that cache. The plugin now sends OpenRGB's
+  LED-page initialization (`0x5D 0xB9` + the `0x5D` "ASUS Tech.Inc." string)
+  before the effect on every real re-init, so the MCU leaves static/software
+  mode and accepts the Aura frames again.
+- Reboot once after installing this version if the rings are currently stuck
+  on a static colour. A reboot starts `led_rgb_data.initialized` as false and
+  clears the driver's in-memory blue/static colour; the plugin then uses only
+  HID and never re-arms it.
+- The sysfs `multi_intensity` value is a packed 24-bit colour in the 4-token
+  layout; e.g. `79 79 79 79` is `0x00004F` = blue at 31% brightness.
+
 ## 0.1.29
 
 - **A clean Decky install now configures Desktop Mode by itself.** On first

@@ -100,6 +100,21 @@ RGB_INIT: bytes = pad_report(
     ]
 )
 
+# OpenRGB's LED-page initialization. asus_rog_ally switches the MCU to
+# software/static mode on suspend (and restores it on reset_resume); 0xB9 plus
+# the LED-page identity string puts the 0x5D page back into Aura mode so the
+# following effect frames are accepted. Without this the rings can stay at the
+# kernel's static colour (e.g. blue) after resume.
+LED_ENABLE: bytes = pad_report([REPORT_ID_LED, 0xB9])
+LED_INIT: bytes = pad_report(
+    [
+        REPORT_ID_LED,
+        0x41, 0x53, 0x55, 0x53, 0x20,  # "ASUS "
+        0x54, 0x65, 0x63, 0x68, 0x2E,  # "Tech."
+        0x49, 0x6E, 0x63, 0x2E,        # "Inc."
+    ]
+)
+
 # Aura effect staging (0xB3), persist (0xB5) and apply (0xB4) live on the
 # LED page 0x5D. asusctl writes effect -> SET -> APPLY in this order.
 RGB_APPLY: bytes = pad_report([REPORT_ID_LED, 0xB4])
@@ -205,10 +220,14 @@ def build_sequence_for_state(
     cmds: list[bytes] = []
 
     if include_init:
-        # Only send the MCU identity handshake on a real re-initialization
-        # (plugin start, resume, USB re-enumeration). Sending it on every mode
+        # Only send these handshakes on a real re-initialization (plugin
+        # start, resume, USB re-enumeration). Sending them on every mode
         # change makes the MCU reset its Aura effect and briefly flash the
-        # factory colour.
+        # factory colour. LED_ENABLE/LED_INIT are required after the kernel
+        # driver's static-mode restore on reset_resume; otherwise effect
+        # frames on 0x5D are ignored and the rings stay at the static colour.
+        cmds.append(LED_ENABLE)
+        cmds.append(LED_INIT)
         cmds.append(RGB_INIT)
 
     if mode == "disabled" or pct == 0:

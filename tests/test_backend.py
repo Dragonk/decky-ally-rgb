@@ -33,6 +33,8 @@ from ally_rgb.protocol import (
     RGB_APPLY,
     RGB_INIT,
     RGB_SET,
+    LED_ENABLE,
+    LED_INIT,
     build_brightness,
     build_config_rgb,
     build_mode_command,
@@ -312,14 +314,16 @@ class TestProtocol(unittest.TestCase):
             zones=[(200, 0, 0), (0, 200, 0), (0, 0, 200), (200, 200, 0)],
             include_init=True,
         )
-        self.assertEqual(seq[0], RGB_INIT)
-        self.assertEqual(seq[1], build_brightness(3))
-        self.assertEqual(seq[2][:7], bytes([REPORT_ID_LED, 0xB3, 0x01, 0x00, 100, 0, 0]))
-        self.assertEqual(seq[3][:7], bytes([REPORT_ID_LED, 0xB3, 0x02, 0x00, 0, 100, 0]))
-        self.assertEqual(seq[4][:7], bytes([REPORT_ID_LED, 0xB3, 0x03, 0x00, 0, 0, 100]))
-        self.assertEqual(seq[5][:7], bytes([REPORT_ID_LED, 0xB3, 0x04, 0x00, 100, 100, 0]))
-        self.assertEqual(seq[6], RGB_SET)
-        self.assertEqual(seq[7], RGB_APPLY)
+        self.assertEqual(seq[0], LED_ENABLE)
+        self.assertEqual(seq[1], LED_INIT)
+        self.assertEqual(seq[2], RGB_INIT)
+        self.assertEqual(seq[3], build_brightness(3))
+        self.assertEqual(seq[4][:7], bytes([REPORT_ID_LED, 0xB3, 0x01, 0x00, 100, 0, 0]))
+        self.assertEqual(seq[5][:7], bytes([REPORT_ID_LED, 0xB3, 0x02, 0x00, 0, 100, 0]))
+        self.assertEqual(seq[6][:7], bytes([REPORT_ID_LED, 0xB3, 0x03, 0x00, 0, 0, 100]))
+        self.assertEqual(seq[7][:7], bytes([REPORT_ID_LED, 0xB3, 0x04, 0x00, 100, 100, 0]))
+        self.assertEqual(seq[8], RGB_SET)
+        self.assertEqual(seq[9], RGB_APPLY)
 
 
 class TestBatteryAndSettings(unittest.TestCase):
@@ -432,7 +436,13 @@ class TestControllerIntegration(unittest.TestCase):
                 (str(dev_dir / "hidraw3"), build_config_rgb(True, True)),
             )
             self.assertEqual(
-                transport.feature_writes[1], (str(dev_dir / "hidraw3"), RGB_INIT)
+                transport.feature_writes[1], (str(dev_dir / "hidraw3"), LED_ENABLE)
+            )
+            self.assertEqual(
+                transport.feature_writes[2], (str(dev_dir / "hidraw3"), LED_INIT)
+            )
+            self.assertEqual(
+                transport.feature_writes[3], (str(dev_dir / "hidraw3"), RGB_INIT)
             )
             # LED traffic must never go through the OUTPUT path.
             self.assertNotIn(str(dev_dir / "hidraw3"), [p for p, _ in transport.writes])
