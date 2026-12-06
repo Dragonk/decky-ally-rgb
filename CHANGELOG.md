@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.31
+
+- **Use the OpenRGB/kernel report layout for Aura effects.** Brightness
+  (`0xBA`), effect staging (`0xB3`), `SET` (`0xB5`) and `APPLY` (`0xB4`) are
+  now all sent on the xpad page `0x5A`, exactly like `hid-asus-ally` and
+  OpenRGB. The previous code sent brightness/effects on `0x5D` and
+  `SET`/`APPLY` on `0x5D`; on RC73XA the MCU can ignore those, leaving the
+  rings at the last static colour (observed as solid blue).
+- Only `LED_ENABLE`/`LED_INIT` (`0x5D 0xB9` and the `0x5D` identity string)
+  stay on `0x5D`.
+- No settings changes; install and restart the plugin (or run
+  `ally-rgb resume`) to re-send the profile with the corrected frames.
+
 ## 0.1.30
 
 - **Fix the static blue/other static colour after resume.** `asus_rog_ally`

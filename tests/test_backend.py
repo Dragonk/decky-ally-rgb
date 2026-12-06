@@ -243,14 +243,14 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(percent_to_hid_level(50), 2)
         self.assertEqual(percent_to_hid_level(100), 3)
         self.assertEqual(
-            build_brightness(3)[:5], bytes([REPORT_ID_LED, 0xBA, 0xC5, 0xC4, 0x03])
+            build_brightness(3)[:5], bytes([REPORT_ID_XPAD, 0xBA, 0xC5, 0xC4, 0x03])
         )
 
     def test_mode_commands(self) -> None:
         solid = build_mode_command("all", "solid", 10, 20, 30)
         self.assertEqual(len(solid), REPORT_SIZE)
         self.assertEqual(
-            solid[:8], bytes([REPORT_ID_LED, 0xB3, 0x00, 0x00, 10, 20, 30, 0x00])
+            solid[:8], bytes([REPORT_ID_XPAD, 0xB3, 0x00, 0x00, 10, 20, 30, 0x00])
         )
 
         breathing = build_mode_command(
@@ -258,7 +258,7 @@ class TestProtocol(unittest.TestCase):
         )
         self.assertEqual(
             breathing[:13],
-            bytes([REPORT_ID_LED, 0xB3, 0x00, 0x01, 255, 0, 0, 0xF5, 0x00, 0x00, 0, 0, 255]),
+            bytes([REPORT_ID_XPAD, 0xB3, 0x00, 0x01, 255, 0, 0, 0xF5, 0x00, 0x00, 0, 0, 255]),
         )
 
         rainbow_left = build_mode_command(
@@ -266,13 +266,13 @@ class TestProtocol(unittest.TestCase):
         )
         self.assertEqual(
             rainbow_left[:9],
-            bytes([REPORT_ID_LED, 0xB3, 0x00, 0x03, 0, 0, 0, 0xE1, 0x01]),
+            bytes([REPORT_ID_XPAD, 0xB3, 0x00, 0x03, 0, 0, 0, 0xE1, 0x01]),
         )
 
         strobing = build_mode_command("left_right", "strobing", 100, 150, 200, speed="medium")
         self.assertEqual(
             strobing[:8],
-            bytes([REPORT_ID_LED, 0xB3, 0x02, 0x0A, 100, 150, 200, 0xEB]),
+            bytes([REPORT_ID_XPAD, 0xB3, 0x02, 0x0A, 100, 150, 200, 0xEB]),
         )
 
     def test_xpad_set_leds_is_kernel_frame(self) -> None:
@@ -318,12 +318,15 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(seq[1], LED_INIT)
         self.assertEqual(seq[2], RGB_INIT)
         self.assertEqual(seq[3], build_brightness(3))
-        self.assertEqual(seq[4][:7], bytes([REPORT_ID_LED, 0xB3, 0x01, 0x00, 100, 0, 0]))
-        self.assertEqual(seq[5][:7], bytes([REPORT_ID_LED, 0xB3, 0x02, 0x00, 0, 100, 0]))
-        self.assertEqual(seq[6][:7], bytes([REPORT_ID_LED, 0xB3, 0x03, 0x00, 0, 0, 100]))
-        self.assertEqual(seq[7][:7], bytes([REPORT_ID_LED, 0xB3, 0x04, 0x00, 100, 100, 0]))
+        self.assertEqual(seq[4][:7], bytes([REPORT_ID_XPAD, 0xB3, 0x01, 0x00, 100, 0, 0]))
+        self.assertEqual(seq[5][:7], bytes([REPORT_ID_XPAD, 0xB3, 0x02, 0x00, 0, 100, 0]))
+        self.assertEqual(seq[6][:7], bytes([REPORT_ID_XPAD, 0xB3, 0x03, 0x00, 0, 0, 100]))
+        self.assertEqual(seq[7][:7], bytes([REPORT_ID_XPAD, 0xB3, 0x04, 0x00, 100, 100, 0]))
         self.assertEqual(seq[8], RGB_SET)
         self.assertEqual(seq[9], RGB_APPLY)
+        # SET/APPLY belong to the xpad page 0x5A, like hid-asus-ally/OpenRGB.
+        self.assertEqual(seq[8][:2], bytes([REPORT_ID_XPAD, 0xB5]))
+        self.assertEqual(seq[9][:2], bytes([REPORT_ID_XPAD, 0xB4]))
 
 
 class TestBatteryAndSettings(unittest.TestCase):

@@ -115,10 +115,12 @@ LED_INIT: bytes = pad_report(
     ]
 )
 
-# Aura effect staging (0xB3), persist (0xB5) and apply (0xB4) live on the
-# LED page 0x5D. asusctl writes effect -> SET -> APPLY in this order.
-RGB_APPLY: bytes = pad_report([REPORT_ID_LED, 0xB4])
-RGB_SET: bytes = pad_report([REPORT_ID_LED, 0xB5])
+# Effect staging (0xB3) and brightness (0xBA) live on the LED page 0x5D, but
+# SET (0xB5) and APPLY (0xB4) live on the xpad page 0x5A. This is the exact
+# sequence used by both hid-asus-ally and OpenRGB (EC_MODE_LED_SET/APPLY);
+# 0x5D 0xB5/0xB4 are ignored by the MCU on RC73XA.
+RGB_APPLY: bytes = pad_report([REPORT_ID_XPAD, 0xB4])
+RGB_SET: bytes = pad_report([REPORT_ID_XPAD, 0xB5])
 
 # Sent to the 0x0059:0x0001 HID collection on Ally X / Xbox Ally X to stop
 # Windows Dynamic Lighting firmware takeover.
@@ -153,9 +155,9 @@ def build_xpad_set_leds(zones: list[tuple[int, int, int]]) -> bytes:
 
 
 def build_brightness(level: int) -> bytes:
-    """Build `[0x5D, 0xBA, 0xC5, 0xC4, level]` where `level` is 0..3."""
+    """Build `[0x5A, 0xBA, 0xC5, 0xC4, level]` where `level` is 0..3."""
     clamped = max(0, min(3, int(level)))
-    return pad_report([REPORT_ID_LED, 0xBA, 0xC5, 0xC4, clamped])
+    return pad_report([REPORT_ID_XPAD, 0xBA, 0xC5, 0xC4, clamped])
 
 
 def build_mode_command(
@@ -170,7 +172,7 @@ def build_mode_command(
     speed: str = "medium",
     direction: str = "right",
 ) -> bytes:
-    """Build a 64-byte `[0x5D, 0xB3, ...]` RGB mode/color frame."""
+    """Build a 64-byte `[0x5A, 0xB3, ...]` RGB mode/color frame."""
     c_zone = ZONE_CODES.get(zone, 0x00)
     c_mode = MODE_CODES.get(mode, 0x00)
     c_speed = 0x00 if mode == "solid" else SPEED_CODES.get(speed, 0xEB)
@@ -188,7 +190,7 @@ def build_mode_command(
 
     return pad_report(
         [
-            REPORT_ID_LED,
+            REPORT_ID_XPAD,
             0xB3,
             c_zone,
             c_mode,
