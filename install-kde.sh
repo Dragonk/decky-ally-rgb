@@ -28,13 +28,37 @@ if [[ "${EUID}" -ne 0 ]]; then
     SUDO="sudo"
 fi
 
+has_kde() {
+    # Install the Plasma add-on only where Plasma is actually present. On a
+    # GNOME/Bazzite image or a headless system the CLI and the udev rule are
+    # still useful, but the applet and its user service are not.
+    if [ -x /usr/bin/plasmashell ] || [ -x /usr/bin/startplasma-wayland ]; then
+        return 0
+    fi
+    if command -v pgrep >/dev/null 2>&1 && pgrep -u "${TARGET_USER}" -x plasmashell >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -d "${HOME_DIR}/.config/plasma" ] || [ -d "${HOME_DIR}/.local/share/plasma" ]; then
+        return 0
+    fi
+    return 1
+}
+
 run_as_user() {
     if [[ "${EUID}" -eq 0 && "${TARGET_USER}" != "root" ]]; then
-        runuser -u "${TARGET_USER}" -- env \
-            HOME="${HOME_DIR}" \
-            XDG_RUNTIME_DIR="${UID_DIR}" \
-            DBUS_SESSION_BUS_ADDRESS="unix:path=${UID_DIR}/bus" \
-            "$@"
+        if command -v runuser >/dev/null 2>&1; then
+            runuser -u "${TARGET_USER}" -- env \
+                HOME="${HOME_DIR}" \
+                XDG_RUNTIME_DIR="${UID_DIR}" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=${UID_DIR}/bus" \
+                "$@"
+        else
+            sudo -u "${TARGET_USER}" env \
+                HOME="${HOME_DIR}" \
+                XDG_RUNTIME_DIR="${UID_DIR}" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=${UID_DIR}/bus" \
+                "$@"
+        fi
     else
         "$@"
     fi
@@ -92,10 +116,14 @@ install_files() {
     find "${HOME_DIR}/.local/share/ally-rgb/py_modules" -name '*.pyc' -delete
     install -m 755 "${SRC}/bin/ally-rgb" "${HOME_DIR}/.local/bin/ally-rgb"
 
-    echo "3/6 Installing the Plasma applet"
-    install -d "${HOME_DIR}/.local/share/plasma/plasmoids"
-    rm -rf "${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
-    cp -a "${SRC}/plasma/org.deck.allyrgb" "${HOME_DIR}/.local/share/plasma/plasmoids/"
+    if has_kde; then
+        echo "3/6 Installing the Plasma applet"
+        install -d "${HOME_DIR}/.local/share/plasma/plasmoids"
+        rm -rf "${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
+        cp -a "${SRC}/plasma/org.deck.allyrgb" "${HOME_DIR}/.local/share/plasma/plasmoids/"
+    else
+        echo "3/6 KDE Plasma not detected; skipping the applet and tray integration."
+    fi
 
     echo "4/6 Installing the post-resume system unit and sleep hook"
     UNIT_TMP="$(mktemp)"
@@ -112,8 +140,11 @@ install_files() {
     if [[ "${EUID}" -eq 0 && "${TARGET_USER}" != "root" ]]; then
         chown -R "${TARGET_USER}:$(id -gn "${TARGET_USER}")" \
             "${HOME_DIR}/.local/bin/ally-rgb" \
-            "${HOME_DIR}/.local/share/ally-rgb" \
-            "${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
+            "${HOME_DIR}/.local/share/ally-rgb"
+        if has_kde; then
+            chown -R "${TARGET_USER}:$(id -gn "${TARGET_USER}")" \
+                "${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
+        fi
     fi
 
     if command -v systemctl >/dev/null 2>&1; then
@@ -127,28 +158,37 @@ install_files() {
         ${SUDO} systemctl daemon-reload || true
     fi
 
-    echo "5/6 Registering the applet and applying the saved profile"
-    sleep 1
-    if [[ -x "${HOME_DIR}/.local/bin/ally-rgb" ]]; then
-        run_as_user "${HOME_DIR}/.local/bin/ally-rgb" apply >/dev/null 2>&1 || true
-        run_as_user "${HOME_DIR}/.local/bin/ally-rgb" plasma-tray-add >/dev/null 2>&1 || true
-    fi
+    if has_kde; then
+        echo "5/6 Registering the applet and applying the saved profile"
+        sleep 1
+        if [[ -x "${HOME_DIR}/.local/bin/ally-rgb" ]]; then
+            run_as_user "${HOME_DIR}/.local/bin/ally-rgb" apply >/dev/null 2>&1 || true
+            run_as_user "${HOME_DIR}/.local/bin/ally-rgb" plasma-tray-add >/dev/null 2>&1 || true
+        fi
 
-    echo "6/6 Restarting Plasma shell"
-    if command -v systemctl >/dev/null 2>&1; then
-        run_as_user systemctl --user restart plasma-plasmashell.service || true
+        echo "6/6 Restarting Plasma shell"
+        if command -v systemctl >/dev/null 2>&1; then
+            run_as_user systemctl --user restart plasma-plasmashell.service || true
+        fi
+    else
+        echo "5/6 Skipped (no KDE)"
+        echo "6/6 Skipped (no KDE)"
     fi
 
     echo
     echo "Done."
     echo "  CLI:       ${HOME_DIR}/.local/bin/ally-rgb"
-    echo "  Applet:    ${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
     echo "  udev:      /etc/udev/rules.d/99-rog-ally-rgb.rules"
     echo "  Resume:    /etc/systemd/system/ally-rgb-resume.service"
     echo "             /etc/systemd/system-sleep/90-ally-rgb"
-    echo
-    echo "The applet is marked EnabledByDefault. If it is not in the tray, open"
-    echo "tray settings and enable Ally RGB under Application Status."
+    if has_kde; then
+        echo "  Applet:    ${HOME_DIR}/.local/share/plasma/plasmoids/org.deck.allyrgb"
+        echo
+        echo "The applet is marked EnabledByDefault. If it is not in the tray, open"
+        echo "tray settings and enable Ally RGB under Application Status."
+    else
+        echo "  KDE applet: not installed (no Plasma detected)"
+    fi
     echo "CLI: ally-rgb json | ally-rgb set mode color_cycle | ally-rgb resume"
 }
 

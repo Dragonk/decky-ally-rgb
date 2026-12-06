@@ -12,8 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "out"
 
-INCLUDE_FILES = ["plugin.json", "package.json", "main.py", "README.md", "LICENSE"]
-INCLUDE_DIRS = ["dist", "py_modules", "defaults"]
+INCLUDE_FILES = ["plugin.json", "package.json", "main.py", "README.md", "LICENSE", "install-kde.sh"]
+INCLUDE_DIRS = ["dist", "py_modules", "defaults", "bin", "plasma", "systemd", "udev"]
 
 EXCLUDE_NAMES = {"__pycache__", ".DS_Store", "node_modules", ".git"}
 EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".map", ".tmp"}

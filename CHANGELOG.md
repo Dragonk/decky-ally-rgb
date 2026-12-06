@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.29
+
+- **A clean Decky install now configures Desktop Mode by itself.** On first
+  start the plugin installs the udev rule, the `ally-rgb` CLI and — only when
+  Plasma is actually present — the KDE applet and tray registration. Running
+  `install-kde.sh` separately is no longer needed.
+- **No KDE assets on other desktops.** `install-kde.sh` detects Plasma first;
+  on GNOME, headless or other environments it installs only the udev rule, the
+  CLI and the resume unit, and skips the applet, tray registration and Plasma
+  restart.
+- The system resume unit and sleep hook from 0.1.28 are installed by the plugin
+  as well.
+- Uninstalling the Decky plugin removes the desktop integration it installed.
+- `install-kde.sh` falls back to `sudo -u` when `runuser` is unavailable.
+
 ## 0.1.28
 
 - **Fix the resume unit not being triggered.** A user manager has no

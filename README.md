@@ -7,7 +7,7 @@ Dedicated **Decky Loader** plugin for full hardware RGB control on **ASUS ROG Xb
 - **Zero external Python dependencies:** Uses only Python stdlib (`os`, `fcntl`, `glob`, `asyncio`, `json`) and parses `/sys/class/hidraw/*/device/report_descriptor` directly to find `0xFF31:0x0079` (LED/effect collection, report `0x5D`) and `0x0059:0x0001` (Windows Dynamic Lighting). RGB commands are sent as **FEATURE** reports via `HIDIOCSFEATURE`, the same path `asus_rog_ally` and asusctl use. Works reliably on Decky Loader v3.3.1+ frozen Python 3.14/3.15 without `termios` or `hidapi`.
 - **All Hardware Modes:** Static, Breathing (2 colors), Color Cycle, Rainbow (Left/Right), Strobing, 4 Independent Zones (2 halves per thumbstick), Battery-reactive mode (red → yellow → green + charging pulse), and Off.
 - **Sleep & Power:** Controls `sysfs` `sleep_animation`, hardware `config_rgb` (`boot` / `charging`), re-applies the saved profile for the first minute after boot, and recovers from suspend/resume for up to ~5 minutes with a widening backoff (`0.5 … 120 s`).
-- **KDE Plasma applet + CLI:** Desktop Mode tray applet and `ally-rgb` CLI share the same settings and backend, with a post-resume systemd user service.
+- **KDE Plasma applet + CLI:** Desktop Mode tray applet and `ally-rgb` CLI share the same settings and backend, with a system resume unit started by a sleep hook.
 - **Bilingual UI (PL / EN):** Automatically follows Steam's UI language with an optional manual override.
 
 ## Install the Decky plugin
@@ -22,6 +22,12 @@ You can also use Decky Loader → gear icon → **Developer mode** → **Install
 
 ## Desktop Mode (KDE applet, CLI and resume service)
 
+The Decky plugin installs the udev rule, the `ally-rgb` CLI and — only when
+Plasma is detected — the KDE applet and tray registration on its first start.
+A clean Decky install therefore needs no terminal. The manual script below
+remains for CLI-only installs; it detects Plasma first and skips the applet,
+tray registration and Plasma restart on GNOME, headless and other desktops.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Dragonk/decky-ally-rgb/main/install-kde.sh -o install-kde.sh
 bash install-kde.sh
@@ -33,7 +39,7 @@ This installs:
 | --- | --- |
 | `ally-rgb` CLI | `~/.local/bin/ally-rgb` |
 | Shared backend | `~/.local/share/ally-rgb/py_modules/ally_rgb/` |
-| Plasma applet | `~/.local/share/plasma/plasmoids/org.deck.allyrgb/` |
+| Plasma applet (only when Plasma is detected) | `~/.local/share/plasma/plasmoids/org.deck.allyrgb/` |
 | udev rule | `/etc/udev/rules.d/99-rog-ally-rgb.rules` |
 | Resume trigger | `/etc/systemd/system-sleep/90-ally-rgb` |
 | Resume service | `/etc/systemd/system/ally-rgb-resume.service` |
