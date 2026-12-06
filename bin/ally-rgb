@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Launcher for the ally_rgb CLI (KDE applet / shell)."""
+
+import os
+import sys
+
+HOME = os.path.expanduser("~")
+candidates = [
+    os.environ.get("ALLY_RGB_PY_MODULES", ""),
+    os.path.join(HOME, ".local", "share", "ally-rgb", "py_modules"),
+    os.path.join(HOME, "homebrew", "plugins", "Decky Ally RGB", "py_modules"),
+]
+for path in candidates:
+    if path and os.path.isdir(os.path.join(path, "ally_rgb")):
+        sys.path.insert(0, path)
+        break
+
+from ally_rgb.cli import main  # noqa: E402
+
+raise SystemExit(main())

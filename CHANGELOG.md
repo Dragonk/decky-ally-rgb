@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.25
+
+- Move the plugin, the `ally-rgb` CLI and the KDE Plasma applet into the
+  dedicated `Dragonk/decky-ally-rgb` repository.
+- `package.json` now declares that repository, so DeckyHub can verify an
+  installed copy and offer updates.
+- No functional changes.
+
 ## 0.1.24
 
 - Replace the custom `QQC2.Popup` with `PlasmaCore.AppletPopup`. The Qt popup was clipped to the panel height; `AppletPopup` is the Plasma-native popup window used by applets and is not clipped to the panel.

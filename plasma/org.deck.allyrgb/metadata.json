@@ -1,0 +1,23 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPlugin": {
+    "Id": "org.deck.allyrgb",
+    "Name": "Ally RGB",
+    "Name[pl]": "Ally RGB",
+    "Description": "Control the joystick RGB rings on the ASUS ROG Xbox Ally X",
+    "Description[pl]": "Sterowanie podswietleniem ringow analogow w ASUS ROG Xbox Ally X",
+    "Icon": "preferences-desktop-display",
+    "Version": "1.1",
+    "License": "MIT",
+    "Category": "System Information",
+    "EnabledByDefault": true,
+    "Authors": [
+      {
+        "Name": "local"
+      }
+    ]
+  },
+  "X-Plasma-API-Minimum-Version": "6.0",
+  "X-Plasma-NotificationArea": "true",
+  "X-Plasma-NotificationAreaCategory": "ApplicationStatus"
+}
